@@ -92,6 +92,7 @@ const menuItems: MenuItem[] = [
       { label: "Tester totals", path: "/whitenoise/totals" },
     ],
   },
+  { icon: MessageSquare, label: "SMS Gateway", path: "/bitswaresol", superOnly: true },
 ];
 const SIDEBAR_WIDTH_KEY = "dream-telco-sidebar-width";
 const DEFAULT_WIDTH = 252;

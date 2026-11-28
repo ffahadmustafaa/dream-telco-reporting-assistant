@@ -1,0 +1,162 @@
+import { useState } from "react";
+import { trpc } from "@/lib/trpc";
+import { loadXlsx } from "@/lib/xlsx";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { toast } from "sonner";
+import { Download, Loader2 } from "lucide-react";
+
+const today = new Date().toISOString().slice(0, 10);
+
+/** Parse pasted numbers: one per line, commas/semicolons also accepted.
+ * Keeps digit sequences of 7–15 chars, deduped, order preserved. */
+function parsePastedNumbers(text: string): string[] {
+  const seen = new Set<string>();
+  const numbers: string[] = [];
+  for (const token of text.split(/[\s,;|]+/)) {
+    const digits = token.replace(/\D/g, "");
+    if (digits.length < 7 || digits.length > 15 || seen.has(digits)) continue;
+    seen.add(digits);
+    numbers.push(digits);
+  }
+  return numbers;
+}
+
+async function downloadExcel(sheets: Record<string, Array<Record<string, unknown>>>, fileName: string) {
+  const XLSX = await loadXlsx();
+  const workbook = XLSX.utils.book_new();
+  for (const [name, rows] of Object.entries(sheets)) {
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(rows.length ? rows : [{ Note: "No data" }]), name.slice(0, 31));
+  }
+  XLSX.writeFile(workbook, fileName, { cellStyles: true } as object);
+}
+
+type CheckResult = {
+  perNumber: Array<{ number: string; total: number; bySource: Array<{ app: string; count: number }>; byMno: Array<{ mno: string; count: number }> }>;
+  appUsage: Array<{ app: string; count: number }>;
+  mnoUsage: Array<{ mno: string; count: number }>;
+  smsCount: number;
+  checkedNumbers: number;
+  skippedNumbers: number;
+  dateFrom: string;
+  dateTo: string;
+};
+
+export function BitswaresolCheck() {
+  const config = trpc.bitswaresol.getConfig.useQuery();
+  const check = trpc.bitswaresol.check.useMutation();
+  const [dateFrom, setDateFrom] = useState(today);
+  const [dateTo, setDateTo] = useState(today);
+  const [pastedText, setPastedText] = useState("");
+  const [result, setResult] = useState<CheckResult | null>(null);
+
+  const numbers = parsePastedNumbers(pastedText);
+
+  const run = async () => {
+    if (!numbers.length) {
+      toast.error("Paste at least one number first");
+      return;
+    }
+    try {
+      const data = await check.mutateAsync({ dateFrom, dateTo, numbers });
+      setResult(data as CheckResult);
+      toast.success(`Checked ${data.checkedNumbers} numbers — ${data.smsCount} SMS records`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "The check failed");
+    }
+  };
+
+  const download = () => {
+    if (!result) return;
+    void downloadExcel({
+      "SMS per number": result.perNumber.map(r => ({
+        Number: r.number,
+        "Total SMS": r.total,
+        Sources: r.bySource.map(a => `${a.app} x${a.count}`).join(", ") || "—",
+        MNO: r.byMno.map(a => `${a.mno} x${a.count}`).join(", ") || "—",
+      })),
+      "App usage": result.appUsage.map(a => ({ Application: a.app, "SMS count": a.count })),
+      "MNO usage": result.mnoUsage.map(a => ({ Operator: a.mno, "SMS count": a.count })),
+    }, `Bitswaresol_SMS_${result.dateFrom}_to_${result.dateTo}.xlsx`);
+  };
+
+  return <div className="space-y-6">
+    <div className="mb-7">
+      <p className="text-xs font-extrabold uppercase tracking-[.18em] text-[#13897f]">SMS Gateway</p>
+      <h1 className="mt-2 text-2xl font-extrabold tracking-[-.035em] text-[#10233f] sm:text-3xl">Bitswaresol SMS check</h1>
+      <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-600">Check MT SMS records on the new company portal (smsportal.bitswaresol.com). Paste numbers, pick a date range, and get totals per application and operator. Message text is never shown.</p>
+    </div>
+
+    <Card className="border-slate-200 shadow-none">
+      <CardHeader><CardTitle className="text-base">Portal login</CardTitle></CardHeader>
+      <CardContent className="space-y-3">
+        <div className="flex items-center gap-2 text-xs">
+          <Badge className={config.data?.hasPassword ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}>
+            {config.data?.hasPassword ? `Configured (${config.data.username})` : "Not configured"}
+          </Badge>
+        </div>
+        {!config.data?.hasPassword && (
+          <p className="text-xs leading-5 text-amber-700">
+            The portal password is not set yet. Add <code className="rounded bg-amber-50 px-1 py-0.5 font-mono">BITSWARESOL_PASSWORD</code> in
+            Vercel → Settings → Environment Variables (Production), then redeploy. The password is never typed or stored in this app.
+          </p>
+        )}
+        {config.data?.hasPassword && (
+          <p className="text-xs text-slate-500">Signed in to the portal as <span className="font-medium text-slate-700">{config.data.username}</span> for each check. Results are limited to that account&apos;s assigned projects.</p>
+        )}
+      </CardContent>
+    </Card>
+
+    <Card className="border-slate-200 shadow-none">
+      <CardHeader><CardTitle className="text-base">Check setup</CardTitle></CardHeader>
+      <CardContent className="space-y-5">
+        <div>
+          <Label className="text-xs font-semibold">Numbers to check</Label>
+          <p className="mt-1 text-xs text-slate-500">Paste from the Excel sheet — one number per line (commas also work). Pakistani numbers can be 03…, 92… or +92….</p>
+          <textarea
+            value={pastedText}
+            onChange={e => setPastedText(e.target.value)}
+            placeholder={"03001234567\n923001234567\n8801712345678"}
+            rows={6}
+            className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 placeholder:text-slate-400 focus:border-emerald-400 focus:outline-none"
+          />
+          {pastedText.trim() && (
+            <p className="mt-1 text-xs text-emerald-700">{numbers.length} numbers ready.</p>
+          )}
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div><Label className="text-xs">From date</Label><Input type="date" value={dateFrom} onChange={e => setDateFrom(e.target.value)} className="mt-1.5" /></div>
+          <div><Label className="text-xs">To date</Label><Input type="date" value={dateTo} onChange={e => setDateTo(e.target.value)} className="mt-1.5" /></div>
+        </div>
+      </CardContent>
+    </Card>
+
+    <div className="flex gap-3">
+      <Button disabled={check.isPending || !numbers.length} onClick={() => void run()} className="bg-emerald-600 hover:bg-emerald-700">
+        {check.isPending ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Checking…</> : "Check SMS"}
+      </Button>
+      {result && <Button variant="outline" onClick={download} className="gap-2"><Download className="h-4 w-4" />Download Excel</Button>}
+    </div>
+
+    {result && <>
+      <Card className="border-slate-200 shadow-none">
+        <CardHeader><div><CardTitle className="text-base">Results</CardTitle><p className="text-xs text-slate-500">{result.smsCount} SMS across {result.checkedNumbers} numbers · {result.dateFrom} → {result.dateTo}{result.skippedNumbers > 0 ? ` · ${result.skippedNumbers} invalid entries skipped` : ""}</p></div></CardHeader>
+        <CardContent className="p-0"><div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="border-y border-slate-100 bg-slate-50/70 text-[11px] uppercase tracking-wider text-slate-400"><tr><th className="px-6 py-3">Number</th><th className="px-6 py-3 text-right">Total SMS</th><th className="px-6 py-3">Sources</th><th className="px-6 py-3">MNO</th></tr></thead><tbody className="divide-y divide-slate-100">{result.perNumber.map((r, i) => <tr key={i} className="hover:bg-slate-50/70"><td className="px-6 py-3.5 font-medium text-slate-800">{r.number}</td><td className="px-6 py-3.5 text-right font-bold text-slate-900">{r.total}</td><td className="px-6 py-3.5 text-xs text-slate-500">{r.bySource.map(a => `${a.app} x${a.count}`).join(", ") || "—"}</td><td className="px-6 py-3.5 text-xs text-slate-500">{r.byMno.map(a => `${a.mno} x${a.count}`).join(", ") || "—"}</td></tr>)}</tbody></table></div></CardContent>
+      </Card>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <Card className="border-slate-200 shadow-none">
+          <CardHeader><CardTitle className="text-base">Application usage</CardTitle><p className="text-xs text-slate-500">Total SMS grouped by source application.</p></CardHeader>
+          <CardContent className="p-0"><div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="border-y border-slate-100 bg-slate-50/70 text-[11px] uppercase tracking-wider text-slate-400"><tr><th className="px-6 py-3">Application</th><th className="px-6 py-3 text-right">SMS count</th></tr></thead><tbody className="divide-y divide-slate-100">{result.appUsage.map((a, i) => <tr key={i} className="hover:bg-slate-50/70"><td className="px-6 py-3.5 font-medium text-slate-800">{a.app}</td><td className="px-6 py-3.5 text-right font-bold text-slate-900">{a.count}</td></tr>)}{!result.appUsage.length && <tr><td colSpan={2} className="px-6 py-16 text-center text-sm text-slate-400">No SMS for this range.</td></tr>}</tbody></table></div></CardContent>
+        </Card>
+        <Card className="border-slate-200 shadow-none">
+          <CardHeader><CardTitle className="text-base">Operator (MNO) usage</CardTitle><p className="text-xs text-slate-500">Total SMS grouped by mobile operator.</p></CardHeader>
+          <CardContent className="p-0"><div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="border-y border-slate-100 bg-slate-50/70 text-[11px] uppercase tracking-wider text-slate-400"><tr><th className="px-6 py-3">Operator</th><th className="px-6 py-3 text-right">SMS count</th></tr></thead><tbody className="divide-y divide-slate-100">{result.mnoUsage.map((a, i) => <tr key={i} className="hover:bg-slate-50/70"><td className="px-6 py-3.5 font-medium text-slate-800">{a.mno}</td><td className="px-6 py-3.5 text-right font-bold text-slate-900">{a.count}</td></tr>)}{!result.mnoUsage.length && <tr><td colSpan={2} className="px-6 py-16 text-center text-sm text-slate-400">No SMS for this range.</td></tr>}</tbody></table></div></CardContent>
+        </Card>
+      </div>
+    </>}
+  </div>;
+}

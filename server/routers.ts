@@ -93,6 +93,7 @@ import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { compileDailyReport } from "./scheduledReports";
 import { deliverDailyReport, deliverReportTo, reportAutomationStatus, reportDeliveryConfig, sendRegistrationOtpEmail } from "./reportDelivery";
 import { analyzeOtp, fetchWhitenoiseSms, getWhitenoiseConfig, getWhitenoiseRoster, parseManualSmsLog, reserveWhitenoiseNumber, saveWhitenoiseCredentials, saveWhitenoiseRoster, wnRangeEnd, wnRangeStart, type WnSmsRecord } from "./whitenoise";
+import { fetchBitswaresolSms, getBitswaresolConfig, getBitswaresolPassword } from "./bitswaresol";
 import { answerWorkspaceQuestion, parseAssistantCommand, parseQuestionDateRange, type AssistantCommand, type WorkspaceSnapshot } from "./aiAssistant";
 import { answerDatasetQuestion, parseWorkbook, summarizeDataset } from "./aiDataset";
 
@@ -876,6 +877,37 @@ export const appRouter = router({
       }
       const analysis = analyzeOtp(roster, sms);
       return { ...analysis, smsCount: sms.length, source, dateFrom: input.dateFrom, dateTo: input.dateTo };
+    }),
+  }),
+  /**
+   * Bitswaresol SMS Gateway (new company portal). Super-admin only.
+   * Credentials come from environment variables only — never Firestore,
+   * never the client. See server/bitswaresol.ts.
+   */
+  bitswaresol: router({
+    getConfig: superAdminProcedure.query(() => getBitswaresolConfig()),
+    /**
+     * Check MT SMS records on the portal for pasted numbers + date range.
+     * Returns aggregated counts only (per number, per source, per MNO) —
+     * message text is never returned.
+     */
+    check: superAdminProcedure.input(z.object({
+      dateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      dateTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      numbers: z.array(z.string().max(32)).min(1).max(2000),
+    })).mutation(async ({ input }) => {
+      if (input.dateFrom > input.dateTo) throw new Error("From date must be on or before To date.");
+      const config = getBitswaresolConfig();
+      const password = getBitswaresolPassword();
+      if (!password) {
+        throw new Error("Bitswaresol password is not configured. Add BITSWARESOL_PASSWORD in Vercel → Settings → Environment Variables (Production), then redeploy.");
+      }
+      const result = await fetchBitswaresolSms(config.username, password, {
+        dateFrom: input.dateFrom,
+        dateTo: input.dateTo,
+        numbers: input.numbers,
+      }, config.baseUrl);
+      return { ...result, dateFrom: input.dateFrom, dateTo: input.dateTo };
     }),
   }),
   adminDashboard: router({

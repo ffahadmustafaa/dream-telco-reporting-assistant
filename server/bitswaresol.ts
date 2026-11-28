@@ -1,0 +1,371 @@
+/**
+ * Bitswaresol SMS Gateway scraper + MT SMS analytics.
+ *
+ * The new company portal (smsportal.bitswaresol.com:8080) has no API, so
+ * this module logs in with a plain form POST (the site is server-rendered
+ * HTML) and parses the MT SMS report table, one destination number at a
+ * time. Same pattern as server/whitenoise.ts.
+ *
+ * Credentials come ONLY from environment variables — they are never stored
+ * in Firestore, never saved through the app, and never returned to the
+ * client:
+ *   BITSWARESOL_USERNAME (default "max")
+ *   BITSWARESOL_PASSWORD (required for auto-check)
+ *   BITSWARESOL_BASE_URL (default https://smsportal.bitswaresol.com:8080)
+ *
+ * Results are aggregated only (per-number totals, per-source counts,
+ * per-MNO counts). SMS message text is never returned to the client.
+ */
+
+const BS_DEFAULT_BASE = "https://smsportal.bitswaresol.com:8080";
+const BS_UA =
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+
+export interface BsConfig {
+  username: string;
+  hasPassword: boolean;
+  baseUrl: string;
+}
+
+export function getBitswaresolConfig(): BsConfig {
+  return {
+    username: process.env.BITSWARESOL_USERNAME?.trim() || "max",
+    hasPassword: Boolean(process.env.BITSWARESOL_PASSWORD?.trim()),
+    baseUrl: process.env.BITSWARESOL_BASE_URL?.trim() || BS_DEFAULT_BASE,
+  };
+}
+
+/** Server-only: read the portal password from the environment. */
+export function getBitswaresolPassword(): string | null {
+  const password = process.env.BITSWARESOL_PASSWORD?.trim();
+  return password ? password : null;
+}
+
+export interface BsSmsRecord {
+  source: string;
+  destination: string;
+  smsTime: string;
+  smsOutTime: string;
+  mno: string;
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Normalize a phone number to digits, in international format (no "+"). */
+export function normalizeBsNumber(value: string | null | undefined): string {
+  let digits = String(value ?? "").replace(/\D/g, "");
+  if (digits.startsWith("00")) digits = digits.slice(2);
+  if (digits.startsWith("0") && digits.length === 11) digits = "92" + digits.slice(1);
+  else if (digits.length === 10 && digits.startsWith("3")) digits = "92" + digits;
+  return digits;
+}
+
+type CookieJar = Record<string, string>;
+
+function collectCookies(res: Response, jar: CookieJar): void {
+  for (const c of res.headers.getSetCookie?.() ?? []) {
+    const [pair] = c.split(";");
+    if (!pair) continue;
+    const [k, ...v] = pair.split("=");
+    if (k) jar[k.trim()] = v.join("=").trim();
+  }
+}
+
+function cookieHeader(jar: CookieJar): string {
+  return Object.entries(jar)
+    .map(([k, v]) => `${k}=${v}`)
+    .join("; ");
+}
+
+/** Log in to the portal and return the session cookie header value. */
+export async function bitswaresolLogin(
+  baseUrl: string,
+  username: string,
+  password: string,
+): Promise<string> {
+  const jar: CookieJar = {};
+  const base = baseUrl.replace(/\/$/, "");
+
+  // Prime the session with a GET first (the login page may set a cookie).
+  const prime = await fetch(`${base}/login`, {
+    headers: { "User-Agent": BS_UA },
+    redirect: "manual",
+    signal: AbortSignal.timeout(30000),
+  });
+  collectCookies(prime, jar);
+
+  const res = await fetch(`${base}/api/auth/login`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      "User-Agent": BS_UA,
+      Cookie: cookieHeader(jar),
+      Referer: `${base}/login`,
+      Origin: base,
+    },
+    body: new URLSearchParams({ login: username, password }),
+    redirect: "manual",
+    signal: AbortSignal.timeout(30000),
+  });
+  collectCookies(res, jar);
+
+  // Verify login by fetching the MT SMS report page: it must load the
+  // report (200 + "MtSms Report") instead of bouncing back to /login.
+  const check = await fetch(`${base}/reports/mt-sms`, {
+    headers: { "User-Agent": BS_UA, Cookie: cookieHeader(jar) },
+    redirect: "manual",
+    signal: AbortSignal.timeout(30000),
+  });
+  const html = await check.text();
+  const bouncedToLogin =
+    check.status === 302 || check.status === 301 || html.includes("/login") && !html.includes("MtSms Report");
+  if (check.status !== 200 || bouncedToLogin || !html.includes("MtSms Report")) {
+    throw new Error(
+      "Bitswaresol login failed. Check BITSWARESOL_USERNAME / BITSWARESOL_PASSWORD — the portal may also be rate-limiting automated logins.",
+    );
+  }
+  return cookieHeader(jar);
+}
+
+/** Fetch one page of the MT SMS report HTML for a destination number. */
+async function fetchReportPage(
+  baseUrl: string,
+  cookie: string,
+  params: { destination: string; dateFrom: string; dateTo: string; page: number },
+): Promise<string> {
+  const base = baseUrl.replace(/\/$/, "");
+  const q = new URLSearchParams({
+    destination: params.destination,
+    dateFrom: params.dateFrom,
+    dateTo: params.dateTo,
+    page: String(params.page),
+  });
+  const res = await fetch(`${base}/reports/mt-sms?${q.toString()}`, {
+    headers: { "User-Agent": BS_UA, Cookie: cookie },
+    redirect: "manual",
+    signal: AbortSignal.timeout(30000),
+  });
+  if (res.status === 302 || res.status === 301) {
+    throw new Error("Bitswaresol session expired mid-check. Please run the check again.");
+  }
+  if (res.status !== 200) {
+    throw new Error(`Bitswaresol report page returned HTTP ${res.status}`);
+  }
+  return res.text();
+}
+
+/** Extract the "X to Y of Z" total from the page, if present. */
+function parseShowingTotal(html: string): number | null {
+  const m = html.match(/(\d+)\s+to\s+(\d+)\s+of\s+(\d+)/i);
+  return m ? Number(m[3]) : null;
+}
+
+function cleanCell(raw: string): string {
+  return raw
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Parse SMS rows from the portal's MT SMS report table.
+ * Columns: Source | Destination | Sms Time | Sms Out Time | MNO | Text.
+ * The message text itself is dropped — results are aggregated only.
+ * Header-aware: column positions come from the header row when present,
+ * otherwise the observed positional order is used. Rows with too few
+ * cells (e.g. the "Please enter the required destination number."
+ * empty-state row) are skipped.
+ */
+export function parseMtSmsTable(html: string): BsSmsRecord[] {
+  const records: BsSmsRecord[] = [];
+  // Column indexes from the header row when we can find one.
+  let col: { source: number; destination: number; smsTime: number; smsOutTime: number; mno: number } | null = null;
+
+  const rowMatches = html.match(/<tr[^>]*>([\s\S]*?)<\/tr>/gi) ?? [];
+  for (const rowHtml of rowMatches) {
+    const cellMatches = Array.from(rowHtml.matchAll(/<(?:td|th)[^>]*>([\s\S]*?)<\/(?:td|th)>/gi));
+    if (cellMatches.length === 0) continue;
+    const cells = cellMatches.map((m) => cleanCell(m[1] ?? ""));
+    const lower = cells.map((c) => c.toLowerCase());
+
+    // Header row? ("Source | Destination | Sms Time | Sms Out Time | MNO | Text")
+    const sourceIdx = lower.findIndex((c) => c === "source");
+    const destIdx = lower.findIndex((c) => c === "destination" || c === "to");
+    if (sourceIdx >= 0 && destIdx >= 0) {
+      const find = (...names: string[]) => lower.findIndex((c) => names.includes(c));
+      col = {
+        source: sourceIdx,
+        destination: destIdx,
+        smsTime: find("sms time", "time sent", "sent"),
+        smsOutTime: find("sms out time", "out time", "time received", "received"),
+        mno: find("mno", "operator", "network"),
+      };
+      if (col.smsTime < 0) col.smsTime = 2;
+      if (col.smsOutTime < 0) col.smsOutTime = 3;
+      if (col.mno < 0) col.mno = 4;
+      continue;
+    }
+
+    const c = col ?? { source: 0, destination: 1, smsTime: 2, smsOutTime: 3, mno: 4 };
+    const maxIdx = Math.max(c.source, c.destination, c.smsTime, c.smsOutTime, c.mno);
+    if (cells.length <= maxIdx) continue;
+    const destination = cells[c.destination] ?? "";
+    // Destinations are digits-only on this portal, so any non-numeric
+    // cell here is the empty-state message or a header — skip it.
+    if (!/^\d+$/.test(destination)) continue;
+    records.push({
+      source: cells[c.source] ?? "",
+      destination,
+      smsTime: cells[c.smsTime] ?? "",
+      smsOutTime: cells[c.smsOutTime] ?? "",
+      mno: cells[c.mno] ?? "",
+    });
+  }
+  return records;
+}
+
+export interface BsCheckOptions {
+  dateFrom: string;
+  dateTo: string;
+  numbers: string[];
+}
+
+export interface BsCheckResult {
+  perNumber: Array<{
+    number: string;
+    total: number;
+    bySource: Array<{ app: string; count: number }>;
+    byMno: Array<{ mno: string; count: number }>;
+  }>;
+  appUsage: Array<{ app: string; count: number }>;
+  mnoUsage: Array<{ mno: string; count: number }>;
+  smsCount: number;
+  checkedNumbers: number;
+  skippedNumbers: number;
+}
+
+/**
+ * Aggregate fetched records against the requested numbers. Message text
+ * is never part of the output — only counts per source (application)
+ * and per MNO (operator).
+ */
+export function analyzeBsSms(
+  numbers: string[],
+  records: BsSmsRecord[],
+): Omit<BsCheckResult, "smsCount" | "checkedNumbers" | "skippedNumbers"> {
+  const byNumber = new Map<string, BsSmsRecord[]>();
+  for (const r of records) {
+    const key = normalizeBsNumber(r.destination);
+    if (!key) continue;
+    const list = byNumber.get(key) ?? [];
+    list.push(r);
+    byNumber.set(key, list);
+  }
+
+  const countBy = (recs: BsSmsRecord[], pick: (r: BsSmsRecord) => string) => {
+    const map = new Map<string, number>();
+    for (const r of recs) {
+      const v = pick(r).trim() || "Unknown";
+      map.set(v, (map.get(v) ?? 0) + 1);
+    }
+    return Array.from(map.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count);
+  };
+
+  const perNumber = numbers.map((number) => {
+    const recs = byNumber.get(normalizeBsNumber(number)) ?? [];
+    return {
+      number,
+      total: recs.length,
+      bySource: countBy(recs, (r) => r.source).map(({ name, count }) => ({ app: name, count })),
+      byMno: countBy(recs, (r) => r.mno).map(({ name, count }) => ({ mno: name, count })),
+    };
+  });
+
+  return {
+    perNumber,
+    appUsage: countBy(records, (r) => r.source).map(({ name, count }) => ({ app: name, count })),
+    mnoUsage: countBy(records, (r) => r.mno).map(({ name, count }) => ({ mno: name, count })),
+  };
+}
+
+/**
+ * Log in once, then check each destination number against the portal's
+ * MT SMS report for the date range. Returns aggregated results only.
+ */
+export async function fetchBitswaresolSms(
+  username: string,
+  password: string,
+  opts: BsCheckOptions,
+  baseUrl: string = BS_DEFAULT_BASE,
+): Promise<BsCheckResult> {
+  const cookie = await bitswaresolLogin(baseUrl, username, password);
+
+  // Normalize + dedupe the requested numbers; drop anything unusable.
+  const seen = new Set<string>();
+  const numbers: string[] = [];
+  let skipped = 0;
+  for (const raw of opts.numbers) {
+    const n = normalizeBsNumber(raw);
+    if (n.length < 7 || n.length > 15 || seen.has(n)) {
+      skipped++;
+      continue;
+    }
+    seen.add(n);
+    numbers.push(n);
+  }
+
+  const all: BsSmsRecord[] = [];
+  const seenRecords = new Set<string>();
+  const push = (recs: BsSmsRecord[]) => {
+    for (const r of recs) {
+      const key = `${normalizeBsNumber(r.destination)}|${r.smsTime}|${r.smsOutTime}|${r.source}`;
+      if (seenRecords.has(key)) continue;
+      seenRecords.add(key);
+      all.push(r);
+    }
+  };
+
+  // Per-number queries (exact match on the portal side), small
+  // concurrency with a delay between requests so we don't hammer it.
+  const queue = [...numbers];
+  const workers = Array.from({ length: 4 }, async () => {
+    while (queue.length) {
+      const num = queue.shift()!;
+      let page = 0;
+      for (;;) {
+        const html = await fetchReportPage(baseUrl, cookie, {
+          destination: num,
+          dateFrom: opts.dateFrom,
+          dateTo: opts.dateTo,
+          page,
+        });
+        const recs = parseMtSmsTable(html);
+        push(recs);
+        const total = parseShowingTotal(html);
+        if (recs.length === 0) break;
+        if (total !== null && all.length >= total) break;
+        page++;
+        if (page > 50) break;
+        await sleep(300);
+      }
+      await sleep(300);
+    }
+  });
+  await Promise.all(workers);
+
+  const analysis = analyzeBsSms(numbers, all);
+  return {
+    ...analysis,
+    smsCount: all.length,
+    checkedNumbers: numbers.length,
+    skippedNumbers: skipped,
+  };
+}
