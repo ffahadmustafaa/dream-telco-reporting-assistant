@@ -93,7 +93,7 @@ export function BitswaresolCheck() {
     }
   };
 
-  const updateSheetRow = (index: number, patch: Partial<Pick<SheetRow, "tester" | "teamLeader">>) => {
+  const updateSheetRow = (index: number, patch: Partial<Pick<SheetRow, "tester" | "teamLeader" | "service">>) => {
     setSheetRows(rows => rows.map((r, i) => (i === index ? { ...r, ...patch } : r)));
   };
 
@@ -186,7 +186,7 @@ export function BitswaresolCheck() {
           {sheetLoading && <p className="mt-2 text-xs text-slate-500">Reading the sheet…</p>}
           {sheetFileName && !sheetLoading && <p className="mt-2 text-xs text-emerald-700">{sheetRows.length} numbers from {sheetFileName}.</p>}
         </div>
-        <p className="text-xs leading-5 text-slate-500">Service comes from the number prefix (e.g. 335 → Ufone, 300 → Jazz) — that is the network the number was first issued on; a ported number may be on another network now. Numbers the country or service can&apos;t be identified for are marked Unknown.</p>
+        <p className="text-xs leading-5 text-slate-500">Country comes from the country code, so numbers from anywhere in the world work — Pakistan, Bangladesh, Philippines, Uzbekistan, Kyrgyzstan, Nigeria, UK, USA and more. Service comes from the number prefix where known (e.g. 335 → Ufone, 300 → Jazz); if the sheet itself names the service next to a number (e.g. &ldquo;ufone 92335518204&rdquo;), that name is used instead. A prefix shows the network a number was first issued on, so a ported number may be on another network now — service can be corrected right in the table below.</p>
         {sheetRows.length > 0 && <>
           <div className="max-h-96 overflow-auto rounded-xl border border-slate-200">
             <table className="w-full text-left text-sm">
@@ -196,7 +196,7 @@ export function BitswaresolCheck() {
                   <td className="px-4 py-2 font-medium text-slate-800">{r.withNdc}</td>
                   <td className="px-4 py-2 text-slate-600">{r.withoutNdc}</td>
                   <td className="px-4 py-2 text-xs text-slate-500">{r.country}</td>
-                  <td className="px-4 py-2 text-xs text-slate-500">{r.service}</td>
+                  <td className="px-4 py-2"><Input value={r.service} onChange={e => updateSheetRow(i, { service: e.target.value })} placeholder="Service" className="h-8 w-28 text-xs" /></td>
                   <td className="px-4 py-2"><Input value={r.tester} onChange={e => updateSheetRow(i, { tester: e.target.value })} placeholder="Tester name" className="h-8 w-36 text-xs" /></td>
                   <td className="px-4 py-2"><Input value={r.teamLeader} onChange={e => updateSheetRow(i, { teamLeader: e.target.value })} placeholder="Team leader" className="h-8 w-36 text-xs" /></td>
                 </tr>)}
