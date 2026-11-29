@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { loadXlsx } from "@/lib/xlsx";
+import { extractNumbers, type NumberInfo } from "@/lib/phoneService";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -24,6 +25,8 @@ function parsePastedNumbers(text: string): string[] {
   }
   return numbers;
 }
+
+type SheetRow = NumberInfo & { tester: string; teamLeader: string };
 
 async function downloadExcel(sheets: Record<string, Array<Record<string, unknown>>>, fileName: string) {
   const XLSX = await loadXlsx();
@@ -52,8 +55,66 @@ export function BitswaresolCheck() {
   const [dateTo, setDateTo] = useState(today);
   const [pastedText, setPastedText] = useState("");
   const [result, setResult] = useState<CheckResult | null>(null);
+  const [sheetRows, setSheetRows] = useState<SheetRow[]>([]);
+  const [sheetFileName, setSheetFileName] = useState("");
+  const [sheetLoading, setSheetLoading] = useState(false);
 
   const numbers = parsePastedNumbers(pastedText);
+
+  /** Read a supervisor sheet (.xlsx/.xls/.csv), pull every number out of
+   * every cell (cells may read "ufone 92335518204"), and split each into
+   * with-NDC / without-NDC + country + service. */
+  const handleSheetFile = async (file: File) => {
+    setSheetLoading(true);
+    try {
+      const found = new Map<string, SheetRow>();
+      const add = (text: string) => {
+        for (const info of extractNumbers(text)) {
+          if (!found.has(info.withNdc)) found.set(info.withNdc, { ...info, tester: "", teamLeader: "" });
+        }
+      };
+      if (/\.csv$/i.test(file.name)) {
+        for (const line of (await file.text()).split(/\r?\n/)) add(line);
+      } else {
+        const XLSX = await loadXlsx();
+        const workbook = XLSX.read(await file.arrayBuffer());
+        const sheet = workbook.Sheets[workbook.SheetNames[0]];
+        const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" }) as unknown[][];
+        for (const row of rows) for (const cell of row) add(String(cell ?? ""));
+      }
+      const list = Array.from(found.values());
+      setSheetRows(list);
+      setSheetFileName(file.name);
+      toast.success(list.length ? `${list.length} numbers separated from ${file.name}` : `No numbers found in ${file.name}`);
+    } catch {
+      toast.error("Could not read that sheet — try an .xlsx or .csv file");
+    } finally {
+      setSheetLoading(false);
+    }
+  };
+
+  const updateSheetRow = (index: number, patch: Partial<Pick<SheetRow, "tester" | "teamLeader">>) => {
+    setSheetRows(rows => rows.map((r, i) => (i === index ? { ...r, ...patch } : r)));
+  };
+
+  const downloadSheet = () => {
+    void downloadExcel({
+      Numbers: sheetRows.map(r => ({
+        "Number (with NDC)": r.withNdc,
+        "Number (without NDC)": r.withoutNdc,
+        Country: r.country,
+        Service: r.service,
+        Tester: r.tester,
+        "Team Leader": r.teamLeader,
+      })),
+    }, `Numbers_separated_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  };
+
+  const useSheetForCheck = () => {
+    setPastedText(sheetRows.map(r => r.withNdc).join("\n"));
+    document.getElementById("bs-check-setup")?.scrollIntoView({ behavior: "smooth" });
+    toast.success(`${sheetRows.length} numbers loaded into the SMS check`);
+  };
 
   const run = async () => {
     if (!numbers.length) {
@@ -111,6 +172,48 @@ export function BitswaresolCheck() {
     </Card>
 
     <Card className="border-slate-200 shadow-none">
+      <CardHeader><CardTitle className="text-base">Separate numbers from a sheet</CardTitle><p className="text-xs text-slate-500">Upload the supervisor&apos;s sheet and it splits every number into with-NDC / without-NDC, country and service. Fill in the tester and team leader for each number, then download the finished sheet — or load the numbers straight into the SMS check below.</p></CardHeader>
+      <CardContent className="space-y-4">
+        <div>
+          <Label className="text-xs font-semibold">Supervisor&apos;s sheet (.xlsx, .xls or .csv)</Label>
+          <Input
+            type="file"
+            accept=".xlsx,.xls,.csv"
+            disabled={sheetLoading}
+            onChange={e => { const f = e.target.files?.[0]; if (f) void handleSheetFile(f); e.target.value = ""; }}
+            className="mt-1.5 text-xs"
+          />
+          {sheetLoading && <p className="mt-2 text-xs text-slate-500">Reading the sheet…</p>}
+          {sheetFileName && !sheetLoading && <p className="mt-2 text-xs text-emerald-700">{sheetRows.length} numbers from {sheetFileName}.</p>}
+        </div>
+        <p className="text-xs leading-5 text-slate-500">Service comes from the number prefix (e.g. 335 → Ufone, 300 → Jazz) — that is the network the number was first issued on; a ported number may be on another network now. Numbers the country or service can&apos;t be identified for are marked Unknown.</p>
+        {sheetRows.length > 0 && <>
+          <div className="max-h-96 overflow-auto rounded-xl border border-slate-200">
+            <table className="w-full text-left text-sm">
+              <thead className="sticky top-0 border-b border-slate-100 bg-slate-50 text-[11px] uppercase tracking-wider text-slate-400"><tr><th className="px-4 py-2.5">Number (with NDC)</th><th className="px-4 py-2.5">Without NDC</th><th className="px-4 py-2.5">Country</th><th className="px-4 py-2.5">Service</th><th className="px-4 py-2.5">Tester</th><th className="px-4 py-2.5">Team Leader</th></tr></thead>
+              <tbody className="divide-y divide-slate-100">
+                {sheetRows.slice(0, 200).map((r, i) => <tr key={r.withNdc} className="hover:bg-slate-50/70">
+                  <td className="px-4 py-2 font-medium text-slate-800">{r.withNdc}</td>
+                  <td className="px-4 py-2 text-slate-600">{r.withoutNdc}</td>
+                  <td className="px-4 py-2 text-xs text-slate-500">{r.country}</td>
+                  <td className="px-4 py-2 text-xs text-slate-500">{r.service}</td>
+                  <td className="px-4 py-2"><Input value={r.tester} onChange={e => updateSheetRow(i, { tester: e.target.value })} placeholder="Tester name" className="h-8 w-36 text-xs" /></td>
+                  <td className="px-4 py-2"><Input value={r.teamLeader} onChange={e => updateSheetRow(i, { teamLeader: e.target.value })} placeholder="Team leader" className="h-8 w-36 text-xs" /></td>
+                </tr>)}
+              </tbody>
+            </table>
+          </div>
+          {sheetRows.length > 200 && <p className="text-xs text-slate-500">Showing the first 200 of {sheetRows.length} numbers — the download has all of them.</p>}
+          <div className="flex flex-wrap gap-3">
+            <Button variant="outline" onClick={downloadSheet} className="gap-2"><Download className="h-4 w-4" />Download separated sheet</Button>
+            <Button variant="outline" onClick={useSheetForCheck}>Use these numbers for SMS check</Button>
+            <Button variant="ghost" onClick={() => { setSheetRows([]); setSheetFileName(""); }}>Clear</Button>
+          </div>
+        </>}
+      </CardContent>
+    </Card>
+
+    <Card id="bs-check-setup" className="border-slate-200 shadow-none">
       <CardHeader><CardTitle className="text-base">Check setup</CardTitle></CardHeader>
       <CardContent className="space-y-5">
         <div>

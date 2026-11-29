@@ -1,0 +1,71 @@
+import { describe, expect, it } from "vitest";
+import { classifyNumber, extractNumbers } from "../client/src/lib/phoneService";
+
+describe("classifyNumber", () => {
+  it("classifies Fahad's example: 92335518204 is Ufone (Pakistan)", () => {
+    const info = classifyNumber("92335518204");
+    expect(info).toEqual({
+      withNdc: "92335518204",
+      withoutNdc: "335518204",
+      country: "Pakistan",
+      countryCode: "92",
+      service: "Ufone",
+    });
+  });
+
+  it("handles +92 and 0092 forms the same way", () => {
+    expect(classifyNumber("+92335518204")?.withNdc).toBe("92335518204");
+    expect(classifyNumber("0092335518204")?.withNdc).toBe("92335518204");
+  });
+
+  it("handles national 03… form", () => {
+    const info = classifyNumber("0335518204");
+    expect(info?.withNdc).toBe("92335518204");
+    expect(info?.withoutNdc).toBe("335518204");
+    expect(info?.service).toBe("Ufone");
+  });
+
+  it("maps Pakistani prefixes to the right operator", () => {
+    expect(classifyNumber("923001234567")?.service).toBe("Jazz");
+    expect(classifyNumber("923111234567")?.service).toBe("Zong");
+    expect(classifyNumber("923211234567")?.service).toBe("Jazz");
+    expect(classifyNumber("923331234567")?.service).toBe("Ufone");
+    expect(classifyNumber("923391234567")?.service).toBe("Onic");
+    expect(classifyNumber("923451234567")?.service).toBe("Telenor");
+    expect(classifyNumber("923551234567")?.service).toBe("SCO");
+    expect(classifyNumber("923701234567")?.service).toBe("Zong");
+  });
+
+  it("classifies Bangladesh numbers", () => {
+    const info = classifyNumber("8801712345678");
+    expect(info?.country).toBe("Bangladesh");
+    expect(info?.service).toBe("Grameenphone");
+    expect(info?.withoutNdc).toBe("1712345678");
+    expect(classifyNumber("8801912345678")?.service).toBe("Banglalink");
+    expect(classifyNumber("8801512345678")?.service).toBe("Teletalk");
+    expect(classifyNumber("8801812345678")?.service).toBe("Robi");
+  });
+
+  it("returns Unknown service for countries without a prefix table", () => {
+    const info = classifyNumber("639171234567");
+    expect(info?.country).toBe("Philippines");
+    expect(info?.service).toBe("Unknown");
+    expect(info?.withoutNdc).toBe("9171234567");
+  });
+
+  it("returns Unknown country for unlisted codes and null for junk", () => {
+    expect(classifyNumber("9991234567")?.country).toBe("Unknown");
+    expect(classifyNumber("abc")).toBeNull();
+    expect(classifyNumber("123")).toBeNull();
+    expect(classifyNumber("")).toBeNull();
+  });
+});
+
+describe("extractNumbers", () => {
+  it("pulls numbers out of 'service number' cells and dedupes", () => {
+    const out = extractNumbers("ufone 92335518204\n+92 300 1234567\n92335518204");
+    expect(out.map((n) => n.withNdc)).toEqual(["92335518204", "923001234567"]);
+    expect(out[0].service).toBe("Ufone");
+    expect(out[1].service).toBe("Jazz");
+  });
+});
