@@ -218,6 +218,16 @@ export type AuditLog = {
 };
 export type InsertAuditLog = Partial<Omit<AuditLog, "id">> & { action: string };
 
+export type BitswaresolSheet = {
+  id: number;
+  fileName: string;
+  rowCount: number;
+  /** Compact rows: [withNdc, withoutNdc, country, service, tester, teamLeader]. */
+  rows: string[][];
+  createdAt: Date;
+  updatedAt: Date;
+};
+
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
@@ -238,6 +248,7 @@ const COLLECTIONS = {
   imports: "imports",
   auditLogs: "audit_logs",
   appSettings: "app_settings",
+  bitswaresolSheets: "bitswaresol_sheets",
 } as const;
 
 type CollectionKey = keyof typeof COLLECTIONS;
@@ -1038,6 +1049,35 @@ export async function updateAppSettings(patch: Partial<Omit<AppSettings, "id">>)
   if (patch.smtpPass !== undefined) clean.smtpPass = patch.smtpPass;
   await ref.set(toFirestoreData(clean) as Record<string, unknown>, { merge: true });
   return getAppSettings();
+}
+
+// ---------------------------------------------------------------------------
+// Bitswaresol separated sheets (SMS Gateway history)
+// ---------------------------------------------------------------------------
+
+export async function listBitswaresolSheets(): Promise<BitswaresolSheet[]> {
+  const rows = await listAll<BitswaresolSheet>("bitswaresolSheets");
+  return rows.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
+}
+
+export async function getBitswaresolSheet(id: number): Promise<BitswaresolSheet | undefined> {
+  return getById<BitswaresolSheet>("bitswaresolSheets", id);
+}
+
+/** Save a separated sheet, updating the entry with the same file name if one exists. */
+export async function saveBitswaresolSheet(fileName: string, rows: string[][]): Promise<BitswaresolSheet> {
+  const existing = (await listBitswaresolSheets()).find((s) => s.fileName === fileName);
+  const now = new Date();
+  if (existing) {
+    await updateOne("bitswaresolSheets", existing.id, { rows, rowCount: rows.length, updatedAt: now });
+    return { ...existing, rows, rowCount: rows.length, updatedAt: now };
+  }
+  const id = await insertOne("bitswaresolSheets", { fileName, rows, rowCount: rows.length, createdAt: now, updatedAt: now });
+  return { id, fileName, rows, rowCount: rows.length, createdAt: now, updatedAt: now };
+}
+
+export async function deleteBitswaresolSheet(id: number): Promise<void> {
+  await deleteOne("bitswaresolSheets", id);
 }
 
 /** Performance rows within [from, to) — used for assistant date-range questions. */

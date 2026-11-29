@@ -16,11 +16,13 @@ import {
   deleteTeamLeader,
   deleteTester,
   deleteTestersByLeader,
+  deleteBitswaresolSheet,
   deleteMyAccount,
   deleteUser,
   ensureWorkspaceInitialized,
   findPerformance,
   getAppSettings,
+  getBitswaresolSheet,
   getImport,
   getPayout,
   getTeamLeader,
@@ -43,6 +45,7 @@ import {
   listActiveTargets,
   listAuditLogs,
   listAuthChallenges,
+  listBitswaresolSheets,
   listImports,
   listOtpVerifications,
   listPayoutRules,
@@ -70,6 +73,7 @@ import {
   updateTester,
   updateUser,
   updateUserSessionByUserId,
+  saveBitswaresolSheet,
   upsertProjectByName,
   upsertTeamLeader,
   upsertTesterByName,
@@ -908,6 +912,42 @@ export const appRouter = router({
         numbers: input.numbers,
       }, config.baseUrl);
       return { ...result, dateFrom: input.dateFrom, dateTo: input.dateTo };
+    }),
+    /**
+     * Separated-sheet history. Rows are stored compactly as
+     * [withNdc, withoutNdc, country, service, tester, teamLeader].
+     * Saving a file name that already exists updates that sheet.
+     */
+    saveSheet: superAdminProcedure.input(z.object({
+      fileName: z.string().min(1).max(200),
+      rows: z.array(z.tuple([
+        z.string().max(32), z.string().max(32), z.string().max(64),
+        z.string().max(64), z.string().max(64), z.string().max(64),
+      ])).min(1).max(2000),
+    })).mutation(async ({ input }) => {
+      if (!isDbConfigured()) throw new Error("Database is unavailable");
+      const sheet = await saveBitswaresolSheet(input.fileName, input.rows);
+      return { id: sheet.id, fileName: sheet.fileName, rowCount: sheet.rowCount, updatedAt: sheet.updatedAt };
+    }),
+    listSheets: superAdminProcedure.query(async () => {
+      if (!isDbConfigured()) return [];
+      const sheets = await listBitswaresolSheets();
+      return sheets.map((s) => ({ id: s.id, fileName: s.fileName, rowCount: s.rowCount, updatedAt: s.updatedAt }));
+    }),
+    getSheet: superAdminProcedure.input(z.object({ id: z.number() })).query(async ({ input }) => {
+      const sheet = await getBitswaresolSheet(input.id);
+      if (!sheet) throw new Error("Sheet not found");
+      return {
+        id: sheet.id,
+        fileName: sheet.fileName,
+        updatedAt: sheet.updatedAt,
+        rows: sheet.rows.map(([withNdc, withoutNdc, country, service, tester, teamLeader]) => ({ withNdc, withoutNdc, country, service, tester, teamLeader })),
+      };
+    }),
+    deleteSheet: superAdminProcedure.input(z.object({ id: z.number() })).mutation(async ({ input }) => {
+      if (!isDbConfigured()) throw new Error("Database is unavailable");
+      await deleteBitswaresolSheet(input.id);
+      return { success: true };
     }),
   }),
   adminDashboard: router({

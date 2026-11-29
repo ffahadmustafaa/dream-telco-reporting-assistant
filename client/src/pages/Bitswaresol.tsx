@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { loadXlsx } from "@/lib/xlsx";
-import { extractNumbers, type NumberInfo } from "@/lib/phoneService";
+import { extractNumbers } from "@/lib/phoneService";
+import { buildTesterSummary, type SheetRow } from "@/lib/sheetTools";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -25,8 +26,6 @@ function parsePastedNumbers(text: string): string[] {
   }
   return numbers;
 }
-
-type SheetRow = NumberInfo & { tester: string; teamLeader: string };
 
 async function downloadExcel(sheets: Record<string, Array<Record<string, unknown>>>, fileName: string) {
   const XLSX = await loadXlsx();
@@ -58,6 +57,15 @@ export function BitswaresolCheck() {
   const [sheetRows, setSheetRows] = useState<SheetRow[]>([]);
   const [sheetFileName, setSheetFileName] = useState("");
   const [sheetLoading, setSheetLoading] = useState(false);
+  /** SMS totals joined onto sheet rows after a sheet check: number -> totals. */
+  const [sheetSms, setSheetSms] = useState<Record<string, { total: number; sources: string; mno: string }>>({});
+  const [bulkTester, setBulkTester] = useState("");
+  const [bulkTeamLeader, setBulkTeamLeader] = useState("");
+  const [bulkService, setBulkService] = useState("All services");
+  const utils = trpc.useUtils();
+  const savedSheets = trpc.bitswaresol.listSheets.useQuery();
+  const saveSheet = trpc.bitswaresol.saveSheet.useMutation();
+  const deleteSheet = trpc.bitswaresol.deleteSheet.useMutation();
 
   const numbers = parsePastedNumbers(pastedText);
 
@@ -97,23 +105,120 @@ export function BitswaresolCheck() {
     setSheetRows(rows => rows.map((r, i) => (i === index ? { ...r, ...patch } : r)));
   };
 
-  const downloadSheet = () => {
+  /** Download a separated sheet: Numbers (+ SMS columns when checked) and the per-tester summary. */
+  const downloadSheet = (rows: SheetRow[], fileName: string, includeSms = false) => {
+    const sms = includeSms ? sheetSms : {};
+    const hasSms = Object.keys(sms).length > 0;
     void downloadExcel({
-      Numbers: sheetRows.map(r => ({
+      Numbers: rows.map(r => ({
         "Number (with NDC)": r.withNdc,
         "Number (without NDC)": r.withoutNdc,
         Country: r.country,
         Service: r.service,
         Tester: r.tester,
         "Team Leader": r.teamLeader,
+        ...(hasSms ? { "SMS count": sms[r.withNdc]?.total ?? "", Sources: sms[r.withNdc]?.sources ?? "", MNO: sms[r.withNdc]?.mno ?? "" } : {}),
       })),
-    }, `Numbers_separated_${new Date().toISOString().slice(0, 10)}.xlsx`);
+      "Tester summary": buildTesterSummary(rows),
+    }, fileName);
   };
 
   const useSheetForCheck = () => {
     setPastedText(sheetRows.map(r => r.withNdc).join("\n"));
     document.getElementById("bs-check-setup")?.scrollIntoView({ behavior: "smooth" });
     toast.success(`${sheetRows.length} numbers loaded into the SMS check`);
+  };
+
+  /** Run the portal check directly on the separated sheet's numbers and
+   * join the per-number SMS totals onto the download. */
+  const runSheetCheck = async () => {
+    if (!sheetRows.length) return;
+    if (sheetRows.length > 2000) {
+      toast.error("Too many numbers for one check — split the sheet into batches of 2000");
+      return;
+    }
+    try {
+      const data = await check.mutateAsync({ dateFrom, dateTo, numbers: sheetRows.map(r => r.withNdc) });
+      setResult(data as CheckResult);
+      const map: Record<string, { total: number; sources: string; mno: string }> = {};
+      for (const r of data.perNumber) {
+        map[r.number] = {
+          total: r.total,
+          sources: r.bySource.map(a => `${a.app} x${a.count}`).join(", ") || "—",
+          mno: r.byMno.map(a => `${a.mno} x${a.count}`).join(", ") || "—",
+        };
+      }
+      setSheetSms(map);
+      toast.success(`Checked ${data.checkedNumbers} numbers — ${data.smsCount} SMS records`);
+      document.getElementById("bs-results")?.scrollIntoView({ behavior: "smooth" });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "The check failed");
+    }
+  };
+
+  /** Assign one tester / team leader to every row (or only one service's
+   * rows). Only the fields typed in are applied; the rest stay as they are. */
+  const applyBulkAssign = () => {
+    if (!bulkTester.trim() && !bulkTeamLeader.trim()) {
+      toast.error("Type a tester or team leader name first");
+      return;
+    }
+    const affected = sheetRows.filter(r => bulkService === "All services" || r.service === bulkService).length;
+    setSheetRows(rows => rows.map(r => {
+      if (bulkService !== "All services" && r.service !== bulkService) return r;
+      return {
+        ...r,
+        tester: bulkTester.trim() ? bulkTester.trim() : r.tester,
+        teamLeader: bulkTeamLeader.trim() ? bulkTeamLeader.trim() : r.teamLeader,
+      };
+    }));
+    toast.success(`Assigned ${affected} rows`);
+  };
+
+  const saveCurrentSheet = async () => {
+    if (!sheetRows.length) return;
+    try {
+      await saveSheet.mutateAsync({
+        fileName: sheetFileName || `Numbers_${new Date().toISOString().slice(0, 10)}`,
+        rows: sheetRows.map(r => [r.withNdc, r.withoutNdc, r.country, r.service, r.tester, r.teamLeader] as [string, string, string, string, string, string]),
+      });
+      await utils.bitswaresol.listSheets.invalidate();
+      toast.success("Sheet saved — find it under Saved sheets");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not save the sheet");
+    }
+  };
+
+  const loadSavedSheet = async (id: number) => {
+    try {
+      const sheet = await utils.bitswaresol.getSheet.fetch({ id });
+      setSheetRows(sheet.rows as SheetRow[]);
+      setSheetFileName(sheet.fileName);
+      setSheetSms({});
+      toast.success(`Loaded ${sheet.fileName} — ${sheet.rows.length} numbers`);
+      document.getElementById("bs-separator")?.scrollIntoView({ behavior: "smooth" });
+    } catch {
+      toast.error("Could not load that sheet");
+    }
+  };
+
+  const downloadSavedSheet = async (id: number, fileName: string) => {
+    try {
+      const sheet = await utils.bitswaresol.getSheet.fetch({ id });
+      downloadSheet(sheet.rows as SheetRow[], fileName.replace(/\.xlsx?$/i, "") + "_separated.xlsx");
+    } catch {
+      toast.error("Could not download that sheet");
+    }
+  };
+
+  const removeSavedSheet = async (id: number) => {
+    try {
+      await deleteSheet.mutateAsync({ id });
+      await utils.bitswaresol.listSheets.invalidate();
+      toast.success("Sheet deleted");
+    } catch {
+      toast.error("Could not delete that sheet");
+    }
   };
 
   const run = async () => {
@@ -171,7 +276,7 @@ export function BitswaresolCheck() {
       </CardContent>
     </Card>
 
-    <Card className="border-slate-200 shadow-none">
+    <Card id="bs-separator" className="border-slate-200 shadow-none">
       <CardHeader><CardTitle className="text-base">Separate numbers from a sheet</CardTitle><p className="text-xs text-slate-500">Upload the supervisor&apos;s sheet and it splits every number into with-NDC / without-NDC, country and service. Fill in the tester and team leader for each number, then download the finished sheet — or load the numbers straight into the SMS check below.</p></CardHeader>
       <CardContent className="space-y-4">
         <div>
@@ -188,6 +293,17 @@ export function BitswaresolCheck() {
         </div>
         <p className="text-xs leading-5 text-slate-500">Country comes from the country code, so numbers from anywhere in the world work — Pakistan, Bangladesh, Philippines, Uzbekistan, Kyrgyzstan, Nigeria, UK, USA and more. Service comes from the number prefix where known (e.g. 335 → Ufone, 300 → Jazz); if the sheet itself names the service next to a number (e.g. &ldquo;ufone 92335518204&rdquo;), that name is used instead. A prefix shows the network a number was first issued on, so a ported number may be on another network now — service can be corrected right in the table below.</p>
         {sheetRows.length > 0 && <>
+          <div className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+            <div><Label className="text-xs">Tester</Label><Input value={bulkTester} onChange={e => setBulkTester(e.target.value)} placeholder="Tester name" className="mt-1.5 h-8 w-36 text-xs" /></div>
+            <div><Label className="text-xs">Team leader</Label><Input value={bulkTeamLeader} onChange={e => setBulkTeamLeader(e.target.value)} placeholder="Team leader" className="mt-1.5 h-8 w-36 text-xs" /></div>
+            <div><Label className="text-xs">Apply to</Label>
+              <select value={bulkService} onChange={e => setBulkService(e.target.value)} className="mt-1.5 h-8 rounded-xl border border-slate-200 bg-white px-2 text-xs text-slate-700 focus:border-emerald-400 focus:outline-none">
+                <option>All services</option>
+                {Array.from(new Set(sheetRows.map(r => r.service))).map(s => <option key={s}>{s}</option>)}
+              </select>
+            </div>
+            <Button variant="outline" size="sm" onClick={applyBulkAssign}>Apply to rows</Button>
+          </div>
           <div className="max-h-96 overflow-auto rounded-xl border border-slate-200">
             <table className="w-full text-left text-sm">
               <thead className="sticky top-0 border-b border-slate-100 bg-slate-50 text-[11px] uppercase tracking-wider text-slate-400"><tr><th className="px-4 py-2.5">Number (with NDC)</th><th className="px-4 py-2.5">Without NDC</th><th className="px-4 py-2.5">Country</th><th className="px-4 py-2.5">Service</th><th className="px-4 py-2.5">Tester</th><th className="px-4 py-2.5">Team Leader</th></tr></thead>
@@ -205,11 +321,37 @@ export function BitswaresolCheck() {
           </div>
           {sheetRows.length > 200 && <p className="text-xs text-slate-500">Showing the first 200 of {sheetRows.length} numbers — the download has all of them.</p>}
           <div className="flex flex-wrap gap-3">
-            <Button variant="outline" onClick={downloadSheet} className="gap-2"><Download className="h-4 w-4" />Download separated sheet</Button>
+            <Button variant="outline" onClick={() => downloadSheet(sheetRows, `Numbers_separated_${new Date().toISOString().slice(0, 10)}.xlsx`, true)} className="gap-2"><Download className="h-4 w-4" />Download separated sheet</Button>
             <Button variant="outline" onClick={useSheetForCheck}>Use these numbers for SMS check</Button>
-            <Button variant="ghost" onClick={() => { setSheetRows([]); setSheetFileName(""); }}>Clear</Button>
+            <Button onClick={() => void runSheetCheck()} disabled={check.isPending} className="bg-emerald-600 hover:bg-emerald-700">
+              {check.isPending ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Checking…</> : "Check SMS for these numbers"}
+            </Button>
+            <Button variant="outline" onClick={() => void saveCurrentSheet()} disabled={saveSheet.isPending}>Save sheet</Button>
+            <Button variant="ghost" onClick={() => { setSheetRows([]); setSheetFileName(""); setSheetSms({}); }}>Clear</Button>
           </div>
+          {Object.keys(sheetSms).length > 0 && <p className="text-xs text-emerald-700">SMS check done — the download now includes an SMS count per number.</p>}
         </>}
+      </CardContent>
+    </Card>
+
+    <Card className="border-slate-200 shadow-none">
+      <CardHeader><CardTitle className="text-base">Saved sheets</CardTitle><p className="text-xs text-slate-500">Sheets you saved stay here — load one back to edit its assignments, or download it again. Saving a file name that already exists updates that sheet.</p></CardHeader>
+      <CardContent>
+        {savedSheets.isPending && <p className="text-xs text-slate-500">Loading saved sheets…</p>}
+        {savedSheets.data && savedSheets.data.length === 0 && <p className="text-xs text-slate-500">No saved sheets yet. Upload a sheet above, assign testers, then press Save sheet.</p>}
+        {savedSheets.data && savedSheets.data.length > 0 && <div className="divide-y divide-slate-100">
+          {savedSheets.data.map(s => <div key={s.id} className="flex flex-wrap items-center gap-3 py-3">
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-medium text-slate-800">{s.fileName}</p>
+              <p className="text-xs text-slate-500">{s.rowCount} numbers · {new Date(s.updatedAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}</p>
+            </div>
+            <div className="flex gap-2">
+              <Button variant="outline" size="sm" onClick={() => void loadSavedSheet(s.id)}>Load</Button>
+              <Button variant="outline" size="sm" onClick={() => void downloadSavedSheet(s.id, s.fileName)}>Download</Button>
+              <Button variant="ghost" size="sm" onClick={() => void removeSavedSheet(s.id)} disabled={deleteSheet.isPending}>Delete</Button>
+            </div>
+          </div>)}
+        </div>}
       </CardContent>
     </Card>
 
@@ -245,7 +387,7 @@ export function BitswaresolCheck() {
     </div>
 
     {result && <>
-      <Card className="border-slate-200 shadow-none">
+      <Card id="bs-results" className="border-slate-200 shadow-none">
         <CardHeader><div><CardTitle className="text-base">Results</CardTitle><p className="text-xs text-slate-500">{result.smsCount} SMS across {result.checkedNumbers} numbers · {result.dateFrom} → {result.dateTo}{result.skippedNumbers > 0 ? ` · ${result.skippedNumbers} invalid entries skipped` : ""}</p></div></CardHeader>
         <CardContent className="p-0"><div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="border-y border-slate-100 bg-slate-50/70 text-[11px] uppercase tracking-wider text-slate-400"><tr><th className="px-6 py-3">Number</th><th className="px-6 py-3 text-right">Total SMS</th><th className="px-6 py-3">Sources</th><th className="px-6 py-3">MNO</th></tr></thead><tbody className="divide-y divide-slate-100">{result.perNumber.map((r, i) => <tr key={i} className="hover:bg-slate-50/70"><td className="px-6 py-3.5 font-medium text-slate-800">{r.number}</td><td className="px-6 py-3.5 text-right font-bold text-slate-900">{r.total}</td><td className="px-6 py-3.5 text-xs text-slate-500">{r.bySource.map(a => `${a.app} x${a.count}`).join(", ") || "—"}</td><td className="px-6 py-3.5 text-xs text-slate-500">{r.byMno.map(a => `${a.mno} x${a.count}`).join(", ") || "—"}</td></tr>)}</tbody></table></div></CardContent>
       </Card>
