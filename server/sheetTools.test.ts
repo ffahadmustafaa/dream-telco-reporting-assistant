@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildTesterSummary, type SheetRow } from "../client/src/lib/sheetTools";
+import { buildPerTesterSheets, buildTesterSummary, sheetNameFor, type SheetRow } from "../client/src/lib/sheetTools";
 
 function rows(list: Array<[string, string, string, string]>): SheetRow[] {
   return list.map(([withNdc, service, tester, teamLeader]) => ({
@@ -47,5 +47,27 @@ describe("buildTesterSummary", () => {
 
   it("returns an empty list for an empty sheet", () => {
     expect(buildTesterSummary([])).toEqual([]);
+  });
+});
+
+describe("buildPerTesterSheets", () => {
+  it("splits rows into one group per tester, unassigned together", () => {
+    const out = buildPerTesterSheets(rows([
+      ["92335518204", "Ufone", "Ali", "Fahad Mustafa"],
+      ["923001234567", "Jazz", "Ali", "Fahad Mustafa"],
+      ["923451234567", "Telenor", "Sara", "Aqsa javed"],
+      ["8801712345678", "Grameenphone", "", ""],
+    ]));
+    expect(out.map((g) => [g.name, g.rows.length])).toEqual([["Ali", 2], ["Sara", 1], ["Unassigned", 1]]);
+    expect(out[0].rows[0].withNdc).toBe("92335518204");
+  });
+
+  it("sanitizes sheet names and numbers collisions", () => {
+    const used = new Set<string>();
+    expect(sheetNameFor("Ali [test]", used)).toBe("Ali  test");
+    expect(sheetNameFor("A very long tester name that goes past thirty one chars", used)).toBe("A very long tester name that go");
+    expect(sheetNameFor("Ali", used)).toBe("Ali");
+    expect(sheetNameFor("Ali", used)).toBe("Ali 2");
+    expect(sheetNameFor("", used)).toBe("Unassigned");
   });
 });

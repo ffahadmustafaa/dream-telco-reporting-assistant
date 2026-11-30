@@ -2,7 +2,7 @@ import { useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { loadXlsx } from "@/lib/xlsx";
 import { extractNumbers } from "@/lib/phoneService";
-import { buildTesterSummary, type SheetRow } from "@/lib/sheetTools";
+import { buildPerTesterSheets, buildTesterSummary, type SheetRow } from "@/lib/sheetTools";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -66,6 +66,16 @@ export function BitswaresolCheck() {
   const savedSheets = trpc.bitswaresol.listSheets.useQuery();
   const saveSheet = trpc.bitswaresol.saveSheet.useMutation();
   const deleteSheet = trpc.bitswaresol.deleteSheet.useMutation();
+  /** Roster names for the tester / team-leader suggestions (free text still allowed). */
+  const roster = trpc.roster.list.useQuery();
+  const leaderNames = Array.from(new Set((roster.data?.leaders ?? []).filter(l => l.status === "ACTIVE").map(l => l.name))).sort();
+  const testerNames = Array.from(new Set((roster.data?.testers ?? []).filter(t => t.status === "ACTIVE").map(t => t.name))).sort();
+  const testerToLeader: Record<string, string> = {};
+  for (const t of roster.data?.testers ?? []) {
+    if (t.status !== "ACTIVE") continue;
+    const leader = (roster.data?.leaders ?? []).find(l => l.id === t.teamLeaderId);
+    if (leader && !(t.name in testerToLeader)) testerToLeader[t.name] = leader.name;
+  }
 
   const numbers = parsePastedNumbers(pastedText);
 
@@ -105,22 +115,38 @@ export function BitswaresolCheck() {
     setSheetRows(rows => rows.map((r, i) => (i === index ? { ...r, ...patch } : r)));
   };
 
-  /** Download a separated sheet: Numbers (+ SMS columns when checked) and the per-tester summary. */
+  /** Set a row's tester; when the tester is on the roster and the row has
+   * no team leader yet, fill in their team leader automatically. */
+  const setRowTester = (index: number, name: string) => {
+    setSheetRows(rows => rows.map((r, i) => {
+      if (i !== index) return r;
+      const leader = testerToLeader[name.trim()];
+      return { ...r, tester: name, teamLeader: leader && !r.teamLeader.trim() ? leader : r.teamLeader };
+    }));
+  };
+
+  /** Download a separated sheet: Numbers (+ SMS columns when checked),
+   * the per-tester summary, and one sheet per tester. */
   const downloadSheet = (rows: SheetRow[], fileName: string, includeSms = false) => {
     const sms = includeSms ? sheetSms : {};
     const hasSms = Object.keys(sms).length > 0;
-    void downloadExcel({
-      Numbers: rows.map(r => ({
-        "Number (with NDC)": r.withNdc,
-        "Number (without NDC)": r.withoutNdc,
-        Country: r.country,
-        Service: r.service,
-        Tester: r.tester,
-        "Team Leader": r.teamLeader,
-        ...(hasSms ? { "SMS count": sms[r.withNdc]?.total ?? "", Sources: sms[r.withNdc]?.sources ?? "", MNO: sms[r.withNdc]?.mno ?? "" } : {}),
-      })),
+    const rowToRecord = (r: SheetRow) => ({
+      "Number (with NDC)": r.withNdc,
+      "Number (without NDC)": r.withoutNdc,
+      Country: r.country,
+      Service: r.service,
+      Tester: r.tester,
+      "Team Leader": r.teamLeader,
+      ...(hasSms ? { "SMS count": sms[r.withNdc]?.total ?? "", Sources: sms[r.withNdc]?.sources ?? "", MNO: sms[r.withNdc]?.mno ?? "" } : {}),
+    });
+    const sheets: Record<string, Array<Record<string, unknown>>> = {
+      Numbers: rows.map(rowToRecord),
       "Tester summary": buildTesterSummary(rows),
-    }, fileName);
+    };
+    for (const group of buildPerTesterSheets(rows)) {
+      sheets[group.name] = group.rows.map(rowToRecord);
+    }
+    void downloadExcel(sheets, fileName);
   };
 
   const useSheetForCheck = () => {
@@ -164,12 +190,13 @@ export function BitswaresolCheck() {
       return;
     }
     const affected = sheetRows.filter(r => bulkService === "All services" || r.service === bulkService).length;
+    const bulkLeader = bulkTeamLeader.trim() || testerToLeader[bulkTester.trim()] || "";
     setSheetRows(rows => rows.map(r => {
       if (bulkService !== "All services" && r.service !== bulkService) return r;
       return {
         ...r,
         tester: bulkTester.trim() ? bulkTester.trim() : r.tester,
-        teamLeader: bulkTeamLeader.trim() ? bulkTeamLeader.trim() : r.teamLeader,
+        teamLeader: bulkLeader ? bulkLeader : r.teamLeader,
       };
     }));
     toast.success(`Assigned ${affected} rows`);
@@ -294,8 +321,8 @@ export function BitswaresolCheck() {
         <p className="text-xs leading-5 text-slate-500">Country comes from the country code, so numbers from anywhere in the world work — Pakistan, Bangladesh, Philippines, Uzbekistan, Kyrgyzstan, Nigeria, UK, USA and more. Service comes from the number prefix where known (e.g. 335 → Ufone, 300 → Jazz); if the sheet itself names the service next to a number (e.g. &ldquo;ufone 92335518204&rdquo;), that name is used instead. A prefix shows the network a number was first issued on, so a ported number may be on another network now — service can be corrected right in the table below.</p>
         {sheetRows.length > 0 && <>
           <div className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-            <div><Label className="text-xs">Tester</Label><Input value={bulkTester} onChange={e => setBulkTester(e.target.value)} placeholder="Tester name" className="mt-1.5 h-8 w-36 text-xs" /></div>
-            <div><Label className="text-xs">Team leader</Label><Input value={bulkTeamLeader} onChange={e => setBulkTeamLeader(e.target.value)} placeholder="Team leader" className="mt-1.5 h-8 w-36 text-xs" /></div>
+            <div><Label className="text-xs">Tester</Label><Input value={bulkTester} onChange={e => setBulkTester(e.target.value)} placeholder="Tester name" list="bs-tester-names" className="mt-1.5 h-8 w-36 text-xs" /></div>
+            <div><Label className="text-xs">Team leader</Label><Input value={bulkTeamLeader} onChange={e => setBulkTeamLeader(e.target.value)} placeholder="Team leader" list="bs-leader-names" className="mt-1.5 h-8 w-36 text-xs" /></div>
             <div><Label className="text-xs">Apply to</Label>
               <select value={bulkService} onChange={e => setBulkService(e.target.value)} className="mt-1.5 h-8 rounded-xl border border-slate-200 bg-white px-2 text-xs text-slate-700 focus:border-emerald-400 focus:outline-none">
                 <option>All services</option>
@@ -304,6 +331,9 @@ export function BitswaresolCheck() {
             </div>
             <Button variant="outline" size="sm" onClick={applyBulkAssign}>Apply to rows</Button>
           </div>
+          <datalist id="bs-tester-names">{testerNames.map(n => <option key={n} value={n} />)}</datalist>
+          <datalist id="bs-leader-names">{leaderNames.map(n => <option key={n} value={n} />)}</datalist>
+          <p className="text-xs leading-5 text-slate-500">Tester and team leader names suggest from the Dream Telco roster as you type — picking a roster tester fills in their team leader automatically. New names can still be typed in. The download has one sheet per tester, so each tester can be sent only their own numbers.</p>
           <div className="max-h-96 overflow-auto rounded-xl border border-slate-200">
             <table className="w-full text-left text-sm">
               <thead className="sticky top-0 border-b border-slate-100 bg-slate-50 text-[11px] uppercase tracking-wider text-slate-400"><tr><th className="px-4 py-2.5">Number (with NDC)</th><th className="px-4 py-2.5">Without NDC</th><th className="px-4 py-2.5">Country</th><th className="px-4 py-2.5">Service</th><th className="px-4 py-2.5">Tester</th><th className="px-4 py-2.5">Team Leader</th></tr></thead>
@@ -313,8 +343,8 @@ export function BitswaresolCheck() {
                   <td className="px-4 py-2 text-slate-600">{r.withoutNdc}</td>
                   <td className="px-4 py-2 text-xs text-slate-500">{r.country}</td>
                   <td className="px-4 py-2"><Input value={r.service} onChange={e => updateSheetRow(i, { service: e.target.value })} placeholder="Service" className="h-8 w-28 text-xs" /></td>
-                  <td className="px-4 py-2"><Input value={r.tester} onChange={e => updateSheetRow(i, { tester: e.target.value })} placeholder="Tester name" className="h-8 w-36 text-xs" /></td>
-                  <td className="px-4 py-2"><Input value={r.teamLeader} onChange={e => updateSheetRow(i, { teamLeader: e.target.value })} placeholder="Team leader" className="h-8 w-36 text-xs" /></td>
+                  <td className="px-4 py-2"><Input value={r.tester} onChange={e => setRowTester(i, e.target.value)} placeholder="Tester name" list="bs-tester-names" className="h-8 w-36 text-xs" /></td>
+                  <td className="px-4 py-2"><Input value={r.teamLeader} onChange={e => updateSheetRow(i, { teamLeader: e.target.value })} placeholder="Team leader" list="bs-leader-names" className="h-8 w-36 text-xs" /></td>
                 </tr>)}
               </tbody>
             </table>

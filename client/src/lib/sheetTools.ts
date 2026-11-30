@@ -34,3 +34,32 @@ export function buildTesterSummary(rows: SheetRow[]): Array<Record<string, strin
     return row;
   });
 }
+
+/** Sanitize a name for use as an Excel sheet name (max 31 chars, no []:*?/\).
+ * Appends a number when the name is already used. */
+export function sheetNameFor(name: string, used: Set<string>): string {
+  let base = name.replace(/[[\]:*?/\\]/g, " ").trim() || "Unassigned";
+  base = base.slice(0, 31).trim() || "Unassigned";
+  let out = base;
+  let n = 2;
+  while (used.has(out)) {
+    out = `${base.slice(0, 28).trim()} ${n}`.slice(0, 31);
+    n += 1;
+  }
+  used.add(out);
+  return out;
+}
+
+/** Split rows into one group per tester ("Unassigned" for empty tester),
+ * each group named with its Excel-safe sheet name. */
+export function buildPerTesterSheets(rows: SheetRow[]): Array<{ name: string; rows: SheetRow[] }> {
+  const groups = new Map<string, SheetRow[]>();
+  for (const r of rows) {
+    const name = r.tester.trim() || "Unassigned";
+    const g = groups.get(name) ?? [];
+    g.push(r);
+    groups.set(name, g);
+  }
+  const used = new Set<string>();
+  return Array.from(groups.entries()).map(([name, g]) => ({ name: sheetNameFor(name, used), rows: g }));
+}
