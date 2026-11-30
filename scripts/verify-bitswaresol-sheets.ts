@@ -47,9 +47,9 @@ function data(res: { body: any }) {
 async function main() {
   const fileName = `verify-sheet-${Date.now()}.xlsx`;
   const rows: string[][] = [
-    ["92335518204", "335518204", "Pakistan", "Ufone", "Ali", "Fahad Mustafa"],
-    ["923001234567", "3001234567", "Pakistan", "Jazz", "Ali", "Fahad Mustafa"],
-    ["8801712345678", "1712345678", "Bangladesh", "Grameenphone", "", ""],
+    ["92335518204", "335518204", "Pakistan", "Ufone", "Ali", "Fahad Mustafa", "3", "WhatsApp x2, Telegram x1", "Ufone"],
+    ["923001234567", "3001234567", "Pakistan", "Jazz", "Ali", "Fahad Mustafa", "0", "", ""],
+    ["8801712345678", "1712345678", "Bangladesh", "Grameenphone", "", "", "", "", ""],
   ];
 
   const superAdmin = await getUserByEmail("ffahadmustafaa@gmail.com");
@@ -79,11 +79,14 @@ async function main() {
     // 3. get round-trips the rows
     const got = await trpcQuery(`bitswaresol.getSheet?input=${encodeURIComponent(JSON.stringify({ json: { id } }))}`, superCookie);
     if (!got.ok) throw new Error(`FAIL: getSheet: ${JSON.stringify(got.body)}`);
-    const gotRows = data(got).rows as Array<Record<string, string>>;
+    const gotRows = data(got).rows as Array<Record<string, string | number>>;
     if (gotRows.length !== 3 || gotRows[0].withNdc !== "92335518204" || gotRows[0].tester !== "Ali") {
       throw new Error(`FAIL: getSheet rows mismatch: ${JSON.stringify(gotRows)}`);
     }
-    console.log("PASS: getSheet round-trips rows with tester assignments");
+    if (gotRows[0].smsTotal !== 3 || gotRows[0].smsSources !== "WhatsApp x2, Telegram x1" || gotRows[0].smsMno !== "Ufone") {
+      throw new Error(`FAIL: getSheet SMS fields did not round-trip: ${JSON.stringify(gotRows[0])}`);
+    }
+    console.log("PASS: getSheet round-trips rows with tester assignments and SMS results");
 
     // 4. same fileName updates instead of duplicating
     const resaved = await trpcMutate("bitswaresol.saveSheet", { fileName, rows: rows.slice(0, 2) }, superCookie);

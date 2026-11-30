@@ -1,7 +1,15 @@
 import type { NumberInfo } from "./phoneService";
 
-/** One separated sheet row: number info + who it is assigned to. */
-export type SheetRow = NumberInfo & { tester: string; teamLeader: string };
+/** One separated sheet row: number info + who it is assigned to.
+ * sms* are filled in when the sheet's numbers were checked on the portal
+ * (and are saved with the sheet so the results survive a reload). */
+export type SheetRow = NumberInfo & {
+  tester: string;
+  teamLeader: string;
+  smsTotal?: number;
+  smsSources?: string;
+  smsMno?: string;
+};
 
 /**
  * Pivot the separated sheet into one row per tester (rows with no tester

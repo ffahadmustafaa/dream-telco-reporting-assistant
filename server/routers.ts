@@ -915,7 +915,9 @@ export const appRouter = router({
     }),
     /**
      * Separated-sheet history. Rows are stored compactly as
-     * [withNdc, withoutNdc, country, service, tester, teamLeader].
+     * [withNdc, withoutNdc, country, service, tester, teamLeader,
+     *  smsTotal, smsSources, smsMno] (the last three are the portal check
+     * results, saved with the sheet so they survive a reload).
      * Saving a file name that already exists updates that sheet.
      */
     saveSheet: superAdminProcedure.input(z.object({
@@ -923,10 +925,12 @@ export const appRouter = router({
       rows: z.array(z.tuple([
         z.string().max(32), z.string().max(32), z.string().max(64),
         z.string().max(64), z.string().max(64), z.string().max(64),
+        z.string().max(16).optional(), z.string().max(256).optional(), z.string().max(256).optional(),
       ])).min(1).max(2000),
     })).mutation(async ({ input }) => {
       if (!isDbConfigured()) throw new Error("Database is unavailable");
-      const sheet = await saveBitswaresolSheet(input.fileName, input.rows);
+      const rows: string[][] = input.rows.map((r) => [r[0], r[1], r[2], r[3], r[4], r[5], r[6] ?? "", r[7] ?? "", r[8] ?? ""]);
+      const sheet = await saveBitswaresolSheet(input.fileName, rows);
       return { id: sheet.id, fileName: sheet.fileName, rowCount: sheet.rowCount, updatedAt: sheet.updatedAt };
     }),
     listSheets: superAdminProcedure.query(async () => {
@@ -941,7 +945,17 @@ export const appRouter = router({
         id: sheet.id,
         fileName: sheet.fileName,
         updatedAt: sheet.updatedAt,
-        rows: sheet.rows.map(([withNdc, withoutNdc, country, service, tester, teamLeader]) => ({ withNdc, withoutNdc, country, service, tester, teamLeader })),
+        rows: sheet.rows.map(([withNdc, withoutNdc, country, service, tester, teamLeader, smsTotal, smsSources, smsMno]) => ({
+          withNdc,
+          withoutNdc,
+          country,
+          service,
+          tester,
+          teamLeader,
+          smsTotal: Number(smsTotal ?? 0) || 0,
+          smsSources: smsSources ?? "",
+          smsMno: smsMno ?? "",
+        })),
       };
     }),
     deleteSheet: superAdminProcedure.input(z.object({ id: z.number() })).mutation(async ({ input }) => {

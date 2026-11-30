@@ -57,8 +57,10 @@ export function BitswaresolCheck() {
   const [sheetRows, setSheetRows] = useState<SheetRow[]>([]);
   const [sheetFileName, setSheetFileName] = useState("");
   const [sheetLoading, setSheetLoading] = useState(false);
-  /** SMS totals joined onto sheet rows after a sheet check: number -> totals. */
-  const [sheetSms, setSheetSms] = useState<Record<string, { total: number; sources: string; mno: string }>>({});
+  /** When the current sheet's numbers were last checked on the portal. */
+  const [sheetCheckedAt, setSheetCheckedAt] = useState("");
+  /** Numbers in the current upload that already exist in another saved sheet: number -> saved file name. */
+  const [duplicateOf, setDuplicateOf] = useState<Record<string, string>>({});
   const [bulkTester, setBulkTester] = useState("");
   const [bulkTeamLeader, setBulkTeamLeader] = useState("");
   const [bulkService, setBulkService] = useState("All services");
@@ -103,7 +105,27 @@ export function BitswaresolCheck() {
       const list = Array.from(found.values());
       setSheetRows(list);
       setSheetFileName(file.name);
+      setSheetCheckedAt("");
+      setDuplicateOf({});
       toast.success(list.length ? `${list.length} numbers separated from ${file.name}` : `No numbers found in ${file.name}`);
+      // Duplicate warning: numbers already present in another saved sheet.
+      try {
+        const saved = await utils.bitswaresol.listSheets.fetch();
+        const seen = new Map<string, string>();
+        await Promise.all(saved.filter(s => s.fileName !== file.name).map(async (s) => {
+          try {
+            const sheet = await utils.bitswaresol.getSheet.fetch({ id: s.id });
+            for (const r of sheet.rows) {
+              if (!seen.has(r.withNdc)) seen.set(r.withNdc, s.fileName);
+            }
+          } catch { /* a sheet that fails to load is skipped */ }
+        }));
+        const dups: Record<string, string> = {};
+        for (const r of list) {
+          if (seen.has(r.withNdc)) dups[r.withNdc] = seen.get(r.withNdc)!;
+        }
+        setDuplicateOf(dups);
+      } catch { /* history unavailable — skip the warning */ }
     } catch {
       toast.error("Could not read that sheet — try an .xlsx or .csv file");
     } finally {
@@ -125,11 +147,10 @@ export function BitswaresolCheck() {
     }));
   };
 
-  /** Download a separated sheet: Numbers (+ SMS columns when checked),
-   * the per-tester summary, and one sheet per tester. */
-  const downloadSheet = (rows: SheetRow[], fileName: string, includeSms = false) => {
-    const sms = includeSms ? sheetSms : {};
-    const hasSms = Object.keys(sms).length > 0;
+  /** Download a separated sheet: Numbers (+ SMS columns when the sheet was
+   * checked), the per-tester summary, and one sheet per tester. */
+  const downloadSheet = (rows: SheetRow[], fileName: string) => {
+    const hasSms = rows.some(r => (r.smsTotal ?? 0) > 0 || (r.smsSources ?? "") !== "" || (r.smsMno ?? "") !== "");
     const rowToRecord = (r: SheetRow) => ({
       "Number (with NDC)": r.withNdc,
       "Number (without NDC)": r.withoutNdc,
@@ -137,7 +158,7 @@ export function BitswaresolCheck() {
       Service: r.service,
       Tester: r.tester,
       "Team Leader": r.teamLeader,
-      ...(hasSms ? { "SMS count": sms[r.withNdc]?.total ?? "", Sources: sms[r.withNdc]?.sources ?? "", MNO: sms[r.withNdc]?.mno ?? "" } : {}),
+      ...(hasSms ? { "SMS count": r.smsTotal ?? 0, Sources: r.smsSources ?? "", MNO: r.smsMno ?? "" } : {}),
     });
     const sheets: Record<string, Array<Record<string, unknown>>> = {
       Numbers: rows.map(rowToRecord),
@@ -156,7 +177,8 @@ export function BitswaresolCheck() {
   };
 
   /** Run the portal check directly on the separated sheet's numbers and
-   * join the per-number SMS totals onto the download. */
+   * write the per-number SMS totals onto the rows, so the download and
+   * the saved sheet both keep them. */
   const runSheetCheck = async () => {
     if (!sheetRows.length) return;
     if (sheetRows.length > 2000) {
@@ -166,15 +188,19 @@ export function BitswaresolCheck() {
     try {
       const data = await check.mutateAsync({ dateFrom, dateTo, numbers: sheetRows.map(r => r.withNdc) });
       setResult(data as CheckResult);
-      const map: Record<string, { total: number; sources: string; mno: string }> = {};
-      for (const r of data.perNumber) {
-        map[r.number] = {
-          total: r.total,
-          sources: r.bySource.map(a => `${a.app} x${a.count}`).join(", ") || "—",
-          mno: r.byMno.map(a => `${a.mno} x${a.count}`).join(", ") || "—",
+      const map: Record<string, CheckResult["perNumber"][number]> = {};
+      for (const r of data.perNumber) map[r.number] = r;
+      setSheetRows(rows => rows.map(r => {
+        const found = map[r.withNdc];
+        if (!found) return r;
+        return {
+          ...r,
+          smsTotal: found.total,
+          smsSources: found.bySource.map(a => `${a.app} x${a.count}`).join(", "),
+          smsMno: found.byMno.map(a => `${a.mno} x${a.count}`).join(", "),
         };
-      }
-      setSheetSms(map);
+      }));
+      setSheetCheckedAt(new Date().toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }));
       toast.success(`Checked ${data.checkedNumbers} numbers — ${data.smsCount} SMS records`);
       document.getElementById("bs-results")?.scrollIntoView({ behavior: "smooth" });
     } catch (error) {
@@ -207,7 +233,10 @@ export function BitswaresolCheck() {
     try {
       await saveSheet.mutateAsync({
         fileName: sheetFileName || `Numbers_${new Date().toISOString().slice(0, 10)}`,
-        rows: sheetRows.map(r => [r.withNdc, r.withoutNdc, r.country, r.service, r.tester, r.teamLeader] as [string, string, string, string, string, string]),
+        rows: sheetRows.map(r => [
+          r.withNdc, r.withoutNdc, r.country, r.service, r.tester, r.teamLeader,
+          String(r.smsTotal ?? ""), r.smsSources ?? "", r.smsMno ?? "",
+        ] as [string, string, string, string, string, string, string, string, string]),
       });
       await utils.bitswaresol.listSheets.invalidate();
       toast.success("Sheet saved — find it under Saved sheets");
@@ -219,9 +248,11 @@ export function BitswaresolCheck() {
   const loadSavedSheet = async (id: number) => {
     try {
       const sheet = await utils.bitswaresol.getSheet.fetch({ id });
-      setSheetRows(sheet.rows as SheetRow[]);
+      const rows = sheet.rows as SheetRow[];
+      setSheetRows(rows);
       setSheetFileName(sheet.fileName);
-      setSheetSms({});
+      setDuplicateOf({});
+      setSheetCheckedAt(rows.some(r => (r.smsTotal ?? 0) > 0 || (r.smsSources ?? "") !== "" || (r.smsMno ?? "") !== "") ? `Saved with SMS results (${new Date(sheet.updatedAt).toLocaleDateString("en-GB", { day: "numeric", month: "short" })})` : "");
       toast.success(`Loaded ${sheet.fileName} — ${sheet.rows.length} numbers`);
       document.getElementById("bs-separator")?.scrollIntoView({ behavior: "smooth" });
     } catch {
@@ -338,8 +369,8 @@ export function BitswaresolCheck() {
             <table className="w-full text-left text-sm">
               <thead className="sticky top-0 border-b border-slate-100 bg-slate-50 text-[11px] uppercase tracking-wider text-slate-400"><tr><th className="px-4 py-2.5">Number (with NDC)</th><th className="px-4 py-2.5">Without NDC</th><th className="px-4 py-2.5">Country</th><th className="px-4 py-2.5">Service</th><th className="px-4 py-2.5">Tester</th><th className="px-4 py-2.5">Team Leader</th></tr></thead>
               <tbody className="divide-y divide-slate-100">
-                {sheetRows.slice(0, 200).map((r, i) => <tr key={r.withNdc} className="hover:bg-slate-50/70">
-                  <td className="px-4 py-2 font-medium text-slate-800">{r.withNdc}</td>
+                {sheetRows.slice(0, 200).map((r, i) => <tr key={r.withNdc} className={duplicateOf[r.withNdc] ? "bg-amber-50/70 hover:bg-amber-50" : "hover:bg-slate-50/70"}>
+                  <td className="px-4 py-2 font-medium text-slate-800">{r.withNdc}{duplicateOf[r.withNdc] && <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">Already in {duplicateOf[r.withNdc]}</span>}</td>
                   <td className="px-4 py-2 text-slate-600">{r.withoutNdc}</td>
                   <td className="px-4 py-2 text-xs text-slate-500">{r.country}</td>
                   <td className="px-4 py-2"><Input value={r.service} onChange={e => updateSheetRow(i, { service: e.target.value })} placeholder="Service" className="h-8 w-28 text-xs" /></td>
@@ -351,15 +382,18 @@ export function BitswaresolCheck() {
           </div>
           {sheetRows.length > 200 && <p className="text-xs text-slate-500">Showing the first 200 of {sheetRows.length} numbers — the download has all of them.</p>}
           <div className="flex flex-wrap gap-3">
-            <Button variant="outline" onClick={() => downloadSheet(sheetRows, `Numbers_separated_${new Date().toISOString().slice(0, 10)}.xlsx`, true)} className="gap-2"><Download className="h-4 w-4" />Download separated sheet</Button>
+            <Button variant="outline" onClick={() => downloadSheet(sheetRows, `Numbers_separated_${new Date().toISOString().slice(0, 10)}.xlsx`)} className="gap-2"><Download className="h-4 w-4" />Download separated sheet</Button>
             <Button variant="outline" onClick={useSheetForCheck}>Use these numbers for SMS check</Button>
             <Button onClick={() => void runSheetCheck()} disabled={check.isPending} className="bg-emerald-600 hover:bg-emerald-700">
               {check.isPending ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Checking…</> : "Check SMS for these numbers"}
             </Button>
             <Button variant="outline" onClick={() => void saveCurrentSheet()} disabled={saveSheet.isPending}>Save sheet</Button>
-            <Button variant="ghost" onClick={() => { setSheetRows([]); setSheetFileName(""); setSheetSms({}); }}>Clear</Button>
+            <Button variant="ghost" onClick={() => { setSheetRows([]); setSheetFileName(""); setSheetCheckedAt(""); setDuplicateOf({}); }}>Clear</Button>
           </div>
-          {Object.keys(sheetSms).length > 0 && <p className="text-xs text-emerald-700">SMS check done — the download now includes an SMS count per number.</p>}
+          {sheetCheckedAt && <p className="text-xs text-emerald-700">SMS check done ({sheetCheckedAt}) — the download now includes an SMS count per number, and saving the sheet keeps the results.</p>}
+          {Object.keys(duplicateOf).length > 0 && <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800">
+            {Object.keys(duplicateOf).length} number{Object.keys(duplicateOf).length === 1 ? " was" : "s were"} already in a saved sheet ({Array.from(new Set(Object.values(duplicateOf))).join(", ")}) — highlighted below. Check before assigning {Object.keys(duplicateOf).length === 1 ? "it" : "them"} again.
+          </p>}
         </>}
       </CardContent>
     </Card>

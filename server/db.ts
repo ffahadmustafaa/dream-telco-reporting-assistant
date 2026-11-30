@@ -222,7 +222,7 @@ export type BitswaresolSheet = {
   id: number;
   fileName: string;
   rowCount: number;
-  /** Compact rows: [withNdc, withoutNdc, country, service, tester, teamLeader]. */
+  /** Compact rows: [withNdc, withoutNdc, country, service, tester, teamLeader, smsTotal, smsSources, smsMno]. */
   rows: string[][];
   createdAt: Date;
   updatedAt: Date;
