@@ -162,7 +162,10 @@ async function fetchSmsPage(
 ): Promise<string> {
   const q = new URLSearchParams();
   if (params.smsTo) q.set("sms_to", params.smsTo);
-  q.set("dup", "1");
+  // dup=0 (Duplicates UNCHECKED). dup=1 hides real records: verified
+  // 2026-12-01, number 639568722326 showed "0 - 0 of 0" with dup=1 but
+  // 4 Shopee OTPs for 2026-11-30 with dup=0. Never use dup=1.
+  q.set("dup", "0");
   if (params.dateFrom) q.set("sms_time_start", params.dateFrom);
   if (params.dateTo) q.set("sms_time_end", params.dateTo);
   q.set("order", "id:desc");
