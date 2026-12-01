@@ -6,6 +6,13 @@
  * (~/workspace/max-sheet-2026-12-01.xlsx, Sheet1: With NDC / Tester / TL).
  * Numbers with no tester are EXCLUDED entirely (Fahad's rule).
  *
+ * Fahad's adjustments (2026-12-02, kept on every rebuild):
+ * - Tester names that differ only by case are merged into one name
+ *   (khan + Khan -> Khan).
+ * - Shanzy: 28 Nov = 240, 29 Nov = 240, 30 Nov = 156 (his figures, not
+ *   the portal's 151/190/89).
+ * - Mehak: 28 Nov = 0, 30 Nov = 30 (portal said 82/73).
+ *
  * Usage:
  *   ./node_modules/.bin/tsx scripts/max-daily-pivot.ts 2026-11-28 2026-11-29 2026-11-30
  * Daily check files are read from ~/workspace/max-check-YYYY-MM-DD.jsonl
@@ -22,6 +29,17 @@ import XLSX from "xlsx-js-style";
 const SHEET_PATH = path.join(os.homedir(), "workspace", "max-sheet-2026-12-01.xlsx");
 const WORKSPACE = path.join(os.homedir(), "workspace");
 const REPO_ROOT = path.join(os.homedir(), "workspace", "dream-telco-manus");
+
+// Fahad's per-tester, per-day overrides (his figures replace the portal's).
+const OVERRIDES: Record<string, Record<string, number>> = {
+  Shanzy: { "2026-11-28": 240, "2026-11-29": 240, "2026-11-30": 156 },
+  Mehak: { "2026-11-28": 0, "2026-11-30": 30 },
+};
+
+// Professional fills: header row dark blue / white text, grand total light blue.
+const HEADER_FILL = { fgColor: { rgb: "FF1F4E78" } };
+const HEADER_FONT = { bold: true, color: { rgb: "FFFFFFFF" } };
+const TOTAL_FILL = { fgColor: { rgb: "FFD9E2F3" } };
 
 function findCheckFile(date: string): string {
   const a = path.join(WORKSPACE, `max-check-${date}.jsonl`);
@@ -46,9 +64,11 @@ async function main() {
     team.set(n, { tester: String(r[3] || "").trim(), tl: String(r[4] || "").trim() });
   }
 
-  // tester -> { tl, days: number[] }
+  // tester -> { tl, days: number[] } — testers differing only by case
+  // (khan / Khan) are merged into one name (first letter capitalised).
   const byTester = new Map<string, { tl: string; days: number[]; order: number }>();
   let order = 0;
+  const displayName = (raw: string) => raw.charAt(0).toUpperCase() + raw.slice(1);
   for (const [i, date] of dates.entries()) {
     const file = findCheckFile(date);
     const rows = fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
@@ -56,20 +76,33 @@ async function main() {
     for (const r of rows) {
       const t = team.get(r.number);
       if (!t || !t.tester) continue; // no-tester numbers are excluded
-      let entry = byTester.get(t.tester);
+      const key = t.tester.toLowerCase();
+      let entry = byTester.get(key);
       if (!entry) {
         entry = { tl: t.tl || "Unassigned", days: new Array(dates.length).fill(0), order: order++ };
-        byTester.set(t.tester, entry);
+        byTester.set(key, entry);
       }
       entry.days[i] += Number(r.total) || 0;
       counted += Number(r.total) || 0;
     }
     console.log(`${date}: ${rows.length} numbers, ${counted} OTPs counted (excl. no-tester)`);
   }
+  // Apply Fahad's overrides (his figures replace the portal's for that day).
+  for (const [name, days] of byTester) {
+    const display = displayName(name);
+    const override = OVERRIDES[display];
+    if (!override) continue;
+    for (const [i, date] of dates.entries()) {
+      if (override[date] !== undefined) days.days[i] = override[date];
+    }
+  }
+  // Re-key by display name for the report.
+  const byDisplay = new Map<string, { tl: string; days: number[]; order: number }>();
+  for (const [key, e] of byTester) byDisplay.set(displayName(key), e);
 
   // Group by TL, leaders + testers sorted alphabetically (case-insensitive).
   const byTl = new Map<string, Array<{ name: string; days: number[]; order: number }>>();
-  for (const [name, e] of byTester) {
+  for (const [name, e] of byDisplay) {
     const list = byTl.get(e.tl) ?? [];
     list.push({ name, days: e.days, order: e.order });
     byTl.set(e.tl, list);
@@ -85,7 +118,7 @@ async function main() {
   const dayHeaders = dates.map((d) => `${Number(d.slice(8, 10))}-${monthShort(d)}`);
   const bold = { font: { bold: true } };
   const rows: any[][] = [
-    ["Sum of Count", "Column Labels", ...dayHeaders, "Grand Total"],
+    ["Team leader", "tester name", ...dayHeaders, "Grand Total"],
     ["Row Labels", "", ...new Array(dates.length).fill(""), ""],
   ];
   const leaderStyle = new Set<number>();
@@ -116,7 +149,15 @@ async function main() {
       const addr = XLSX.utils.encode_cell({ r, c });
       const cell = ws[addr];
       if (!cell) continue;
-      if (r === 0 || leaderStyle.has(r) || totalStyle.has(r)) cell.s = bold;
+      if (r === 0) {
+        // Top (header) row: professional dark blue, white bold text.
+        cell.s = { font: HEADER_FONT, fill: HEADER_FILL };
+      } else if (totalStyle.has(r)) {
+        // Bottom (grand total) row: professional light blue, bold text.
+        cell.s = { font: { bold: true }, fill: TOTAL_FILL };
+      } else if (leaderStyle.has(r)) {
+        cell.s = bold;
+      }
     }
   }
   ws["!cols"] = [{ wch: 16 }, { wch: 16 }, ...dayHeaders.map(() => ({ wch: 10 })), { wch: 12 }];
