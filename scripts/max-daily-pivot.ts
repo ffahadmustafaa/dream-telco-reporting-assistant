@@ -1,0 +1,130 @@
+/**
+ * MAX portal daily pivot — same style as the screenshot pivot:
+ * rows = team leader (subtotal row) -> testers, columns = one per day,
+ * values = OTP counts from the max-portal checks, plus a Grand Total column.
+ * Team structure (tester -> team leader) comes from the Google Drive sheet
+ * (~/workspace/max-sheet-2026-12-01.xlsx, Sheet1: With NDC / Tester / TL).
+ * Numbers with no tester are EXCLUDED entirely (Fahad's rule).
+ *
+ * Usage:
+ *   ./node_modules/.bin/tsx scripts/max-daily-pivot.ts 2026-11-28 2026-11-29 2026-11-30
+ * Daily check files are read from ~/workspace/max-check-YYYY-MM-DD.jsonl
+ * (falling back to the repo-root zubair-check-YYYY-MM-DD.jsonl).
+ * Output: ~/workspace/max-otp-pivot-<first>-<last>.xlsx
+ * Next day: run the day's max-portal check, then re-run this with the
+ * full date list (it rebuilds the whole pivot, adding the new column).
+ */
+import fs from "fs";
+import os from "os";
+import path from "path";
+import XLSX from "xlsx-js-style";
+
+const SHEET_PATH = path.join(os.homedir(), "workspace", "max-sheet-2026-12-01.xlsx");
+const WORKSPACE = path.join(os.homedir(), "workspace");
+const REPO_ROOT = path.join(os.homedir(), "workspace", "dream-telco-manus");
+
+function findCheckFile(date: string): string {
+  const a = path.join(WORKSPACE, `max-check-${date}.jsonl`);
+  if (fs.existsSync(a)) return a;
+  const b = path.join(REPO_ROOT, `zubair-check-${date}.jsonl`);
+  if (fs.existsSync(b)) return b;
+  throw new Error(`no check file found for ${date} (looked for max-check-${date}.jsonl)`);
+}
+
+async function main() {
+  const dates = process.argv.slice(2);
+  if (dates.length === 0) throw new Error("pass dates, e.g. 2026-11-28 2026-11-29 2026-11-30");
+  dates.sort();
+
+  const wb = XLSX.readFile(SHEET_PATH);
+  const sheetRows = XLSX.utils.sheet_to_json(wb.Sheets["Sheet1"], { header: 1, defval: "" }) as any[][];
+  // number -> { tester, tl }
+  const team = new Map<string, { tester: string; tl: string }>();
+  for (const r of sheetRows.slice(1)) {
+    const n = String(r[0]).replace(/\D/g, "");
+    if (!n) continue;
+    team.set(n, { tester: String(r[3] || "").trim(), tl: String(r[4] || "").trim() });
+  }
+
+  // tester -> { tl, days: number[] }
+  const byTester = new Map<string, { tl: string; days: number[]; order: number }>();
+  let order = 0;
+  for (const [i, date] of dates.entries()) {
+    const file = findCheckFile(date);
+    const rows = fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    let counted = 0;
+    for (const r of rows) {
+      const t = team.get(r.number);
+      if (!t || !t.tester) continue; // no-tester numbers are excluded
+      let entry = byTester.get(t.tester);
+      if (!entry) {
+        entry = { tl: t.tl || "Unassigned", days: new Array(dates.length).fill(0), order: order++ };
+        byTester.set(t.tester, entry);
+      }
+      entry.days[i] += Number(r.total) || 0;
+      counted += Number(r.total) || 0;
+    }
+    console.log(`${date}: ${rows.length} numbers, ${counted} OTPs counted (excl. no-tester)`);
+  }
+
+  // Group by TL, leaders + testers sorted alphabetically (case-insensitive).
+  const byTl = new Map<string, Array<{ name: string; days: number[]; order: number }>>();
+  for (const [name, e] of byTester) {
+    const list = byTl.get(e.tl) ?? [];
+    list.push({ name, days: e.days, order: e.order });
+    byTl.set(e.tl, list);
+  }
+  const groups = Array.from(byTl.entries())
+    .map(([tl, testers]) => ({
+      tl,
+      testers: testers.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.order - b.order),
+    }))
+    .sort((a, b) => a.tl.localeCompare(b.tl, undefined, { sensitivity: "base" }));
+
+  const monthShort = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleString("en-US", { month: "short", timeZone: "UTC" });
+  const dayHeaders = dates.map((d) => `${Number(d.slice(8, 10))}-${monthShort(d)}`);
+  const bold = { font: { bold: true } };
+  const rows: any[][] = [
+    ["Sum of Count", "Column Labels", ...dayHeaders, "Grand Total"],
+    ["Row Labels", "", ...new Array(dates.length).fill(""), ""],
+  ];
+  const leaderStyle = new Set<number>();
+  const totalStyle = new Set<number>();
+  const dailyTotals = new Array(dates.length).fill(0);
+  let grandTotal = 0;
+  for (const g of groups) {
+    const tlDays = new Array(dates.length).fill(0);
+    for (const t of g.testers) for (let i = 0; i < dates.length; i++) tlDays[i] += t.days[i];
+    const tlTotal = tlDays.reduce((a, b) => a + b, 0);
+    leaderStyle.add(rows.length);
+    rows.push([g.tl, "", ...tlDays.map((v) => (v === 0 ? "" : v)), tlTotal === 0 ? "" : tlTotal]);
+    for (const t of g.testers) {
+      const total = t.days.reduce((a, b) => a + b, 0);
+      rows.push(["", t.name, ...t.days.map((v) => (v === 0 ? "" : v)), total === 0 ? "" : total]);
+      for (let i = 0; i < dates.length; i++) dailyTotals[i] += t.days[i];
+      grandTotal += total;
+    }
+  }
+  totalStyle.add(rows.length);
+  rows.push(["Grand Total", "", ...dailyTotals.map((v) => (v === 0 ? "" : v)), grandTotal]);
+  console.log("daily totals:", dailyTotals.join(", "), "| grand total (excl. no-tester):", grandTotal);
+
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  const range = XLSX.utils.decode_range(ws["!ref"]!);
+  for (let r = 0; r <= range.e.r; r++) {
+    for (let c = 0; c <= range.e.c; c++) {
+      const addr = XLSX.utils.encode_cell({ r, c });
+      const cell = ws[addr];
+      if (!cell) continue;
+      if (r === 0 || leaderStyle.has(r) || totalStyle.has(r)) cell.s = bold;
+    }
+  }
+  ws["!cols"] = [{ wch: 16 }, { wch: 16 }, ...dayHeaders.map(() => ({ wch: 10 })), { wch: 12 }];
+  const out = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(out, ws, "MAX Pivot");
+  const outPath = path.join(WORKSPACE, `max-otp-pivot-${dates[0]}-${dates[dates.length - 1]}.xlsx`);
+  XLSX.writeFile(out, outPath);
+  console.log(`wrote ${outPath}`);
+}
+
+main().catch((err) => { console.error(err); process.exit(1); });
