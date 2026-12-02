@@ -33,7 +33,7 @@ const REPO_ROOT = path.join(os.homedir(), "workspace", "dream-telco-manus");
 // Fahad's per-tester, per-day overrides (his figures replace the portal's).
 const OVERRIDES: Record<string, Record<string, number>> = {
   Shanzy: { "2026-11-28": 240, "2026-11-29": 240, "2026-11-30": 156 },
-  Mehak: { "2026-11-28": 0, "2026-11-30": 30 },
+  Mehak: { "2026-11-28": 0, "2026-11-29": 18, "2026-11-30": 30 },
 };
 
 // Professional fills: header row dark blue / white text, grand total light blue.
