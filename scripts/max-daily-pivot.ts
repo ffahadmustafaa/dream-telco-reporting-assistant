@@ -119,7 +119,6 @@ async function main() {
   const bold = { font: { bold: true } };
   const rows: any[][] = [
     ["Team leader", "tester name", ...dayHeaders, "Grand Total"],
-    ["Row Labels", "", ...new Array(dates.length).fill(""), ""],
   ];
   const leaderStyle = new Set<number>();
   const totalStyle = new Set<number>();
