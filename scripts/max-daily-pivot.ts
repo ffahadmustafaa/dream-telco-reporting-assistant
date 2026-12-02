@@ -14,10 +14,12 @@
  * - Mehak: 28 Nov = 0, 30 Nov = 30 (portal said 82/73).
  *
  * Usage:
- *   ./node_modules/.bin/tsx scripts/max-daily-pivot.ts 2026-11-28 2026-11-29 2026-11-30
+ *   ./node_modules/.bin/tsx scripts/max-daily-pivot.ts [--sheet <path>] <date> [<date> ...]
+ * e.g. ./node_modules/.bin/tsx scripts/max-daily-pivot.ts 2026-11-28 2026-11-29 2026-11-30
+ *      ./node_modules/.bin/tsx scripts/max-daily-pivot.ts --sheet ~/workspace/max-sheet-dec-2026.xlsx 2026-12-01
  * Daily check files are read from ~/workspace/max-check-YYYY-MM-DD.jsonl
  * (falling back to the repo-root zubair-check-YYYY-MM-DD.jsonl).
- * Output: ~/workspace/max-otp-pivot-<first>-<last>.xlsx
+ * Output: ~/workspace/max-otp-pivot-<first>-<last>.xlsx (single date: <date>.xlsx)
  * Next day: run the day's max-portal check, then re-run this with the
  * full date list (it rebuilds the whole pivot, adding the new column).
  */
@@ -50,11 +52,18 @@ function findCheckFile(date: string): string {
 }
 
 async function main() {
-  const dates = process.argv.slice(2);
+  const argv = process.argv.slice(2);
+  let sheetPath = SHEET_PATH;
+  const sheetIdx = argv.indexOf("--sheet");
+  if (sheetIdx >= 0) {
+    sheetPath = argv[sheetIdx + 1].replace(/^~\//, `${os.homedir()}/`);
+    argv.splice(sheetIdx, 2);
+  }
+  const dates = argv;
   if (dates.length === 0) throw new Error("pass dates, e.g. 2026-11-28 2026-11-29 2026-11-30");
   dates.sort();
 
-  const wb = XLSX.readFile(SHEET_PATH);
+  const wb = XLSX.readFile(sheetPath);
   const sheetRows = XLSX.utils.sheet_to_json(wb.Sheets["Sheet1"], { header: 1, defval: "" }) as any[][];
   // number -> { tester, tl }
   const team = new Map<string, { tester: string; tl: string }>();
@@ -162,7 +171,10 @@ async function main() {
   ws["!cols"] = [{ wch: 16 }, { wch: 16 }, ...dayHeaders.map(() => ({ wch: 10 })), { wch: 12 }];
   const out = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(out, ws, "MAX Pivot");
-  const outPath = path.join(WORKSPACE, `max-otp-pivot-${dates[0]}-${dates[dates.length - 1]}.xlsx`);
+  const outName = dates[0] === dates[dates.length - 1]
+    ? `max-otp-pivot-${dates[0]}.xlsx`
+    : `max-otp-pivot-${dates[0]}-${dates[dates.length - 1]}.xlsx`;
+  const outPath = path.join(WORKSPACE, outName);
   XLSX.writeFile(out, outPath);
   console.log(`wrote ${outPath}`);
 }
