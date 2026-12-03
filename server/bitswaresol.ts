@@ -231,15 +231,29 @@ export function parseMtSmsTable(html: string): BsSmsRecord[] {
 }
 
 /**
- * Parse a portal "YYYY-MM-DD HH:MM:SS" Sms Time as UTC milliseconds.
- * The portal's export times are UTC (proven 2026-12-03: rows stamped
- * 19:00–24:00 on Dec 1 appear in the portal's Dec 2 query, not Dec 1).
+ * Parse a portal Sms Time to UTC milliseconds.
+ * PROVEN 2026-12-03 (live portal read in the browser + company export):
+ * the HTML table shows "DD-MM-YYYY HH:MM:SS" in PKT (UTC+5) — e.g.
+ * number 22248654486 shows "02-12-2026 02:32:55" while the same rows'
+ * export serials are UTC 2026-12-01 21:32:55. So a displayed
+ * DD-MM-YYYY time is PKT and is shifted -5h to UTC. The earlier
+ * YYYY-MM-DD-as-UTC assumption was wrong (it made the UTC filter a
+ * no-op: every real time failed to parse, fail-open kept everything,
+ * and the 2026-12-03 UTC check returned PKT-day sums). The YYYY-MM-DD
+ * form is kept only for fixtures/tests and is read as UTC.
  * Returns null when the value does not parse.
  */
 export function parseSmsTimeUtc(value: string): number | null {
-  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/.exec(value.trim());
-  if (!m) return null;
-  return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] ?? 0));
+  const v = value.trim();
+  // Real portal format: "02-12-2026 02:32:55", displayed in PKT.
+  const ddmmyyyy = /^(\d{2})-(\d{2})-(\d{4})[ T](\d{2}):(\d{2})(?::(\d{2}))?/.exec(v);
+  if (ddmmyyyy) {
+    const utc = Date.UTC(+ddmmyyyy[3], +ddmmyyyy[2] - 1, +ddmmyyyy[1], +ddmmyyyy[4], +ddmmyyyy[5], +(ddmmyyyy[6] ?? 0));
+    return utc - 5 * 60 * 60 * 1000;
+  }
+  const yyyymmdd = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/.exec(v);
+  if (!yyyymmdd) return null;
+  return Date.UTC(+yyyymmdd[1], +yyyymmdd[2] - 1, +yyyymmdd[3], +yyyymmdd[4], +yyyymmdd[5], +(yyyymmdd[6] ?? 0));
 }
 
 /**

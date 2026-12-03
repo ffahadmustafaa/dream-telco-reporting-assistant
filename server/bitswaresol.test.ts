@@ -102,9 +102,15 @@ describe("shouldFetchNextPage", () => {
 });
 
 describe("parseSmsTimeUtc / filterRecordsToUtcDays", () => {
-  it("parses portal Sms Time as UTC", () => {
+  it("parses the portal's real DD-MM-YYYY PKT display time to UTC", () => {
+    // Real rows for 22248654486 (proven 2026-12-03): the portal shows
+    // "02-12-2026 02:32:55" (PKT) for the row whose export serial is
+    // UTC 2026-12-01 21:32:55.
+    expect(parseSmsTimeUtc("02-12-2026 02:32:55")).toBe(Date.UTC(2026, 11, 1, 21, 32, 55));
+    expect(parseSmsTimeUtc("01-12-2026 05:00:00")).toBe(Date.UTC(2026, 11, 1, 0, 0, 0));
+    expect(parseSmsTimeUtc("01-12-2026 04:59:59")).toBe(Date.UTC(2026, 10, 30, 23, 59, 59));
+    // YYYY-MM-DD form (fixtures only) is still read as UTC.
     expect(parseSmsTimeUtc("2026-12-01 17:44:21")).toBe(Date.UTC(2026, 11, 1, 17, 44, 21));
-    expect(parseSmsTimeUtc("2026-12-01 05:00")).toBe(Date.UTC(2026, 11, 1, 5, 0, 0));
     expect(parseSmsTimeUtc("not a time")).toBe(null);
     expect(parseSmsTimeUtc("")).toBe(null);
   });
@@ -112,17 +118,36 @@ describe("parseSmsTimeUtc / filterRecordsToUtcDays", () => {
   it("keeps only the rows inside the requested UTC day (05:00–05:00 PKT)", () => {
     const rec = (smsTime: string) => ({ source: "WorldApp", destination: "639000000001", smsTime, smsOutTime: smsTime, mno: "Globe" });
     const rows = filterRecordsToUtcDays([
-      rec("2026-11-30 23:00:00"), // UTC Nov 30 — rides along in the portal's Dec 1 (PKT) fetch
-      rec("2026-12-01 04:59:00"), // UTC Dec 1, early — keep
-      rec("2026-12-01 19:30:00"), // UTC Dec 1, evening — keep (the slice the PKT day misses)
-      rec("2026-12-02 01:00:00"), // UTC Dec 2 — drop for a Dec 1 check
+      rec("01-12-2026 04:59:00"), // PKT Dec 1 04:59 = UTC Nov 30 23:59 — rides along in the portal's Dec 1 (PKT) fetch, drop
+      rec("01-12-2026 05:00:00"), // PKT Dec 1 05:00 = UTC Dec 1 00:00 — keep
+      rec("02-12-2026 02:32:55"), // PKT Dec 2 02:32 = UTC Dec 1 21:32 — keep (the evening slice the PKT day misses)
+      rec("02-12-2026 05:00:00"), // PKT Dec 2 05:00 = UTC Dec 2 00:00 — drop for a Dec 1 check
       rec(""), // unparseable — kept (fail open)
     ], "2026-12-01", "2026-12-01");
     expect(rows.map((r) => r.smsTime)).toEqual([
-      "2026-12-01 04:59:00",
-      "2026-12-01 19:30:00",
+      "01-12-2026 05:00:00",
+      "02-12-2026 02:32:55",
       "",
     ]);
+  });
+
+  it("does not keep the evening slice in the NEXT UTC day (A-number regression)", () => {
+    // 22248654486's three rows are all UTC Dec 1 19:00–24:00, displayed
+    // as PKT Dec 2 01:32–02:32. A Dec 2 UTC check must drop all of them;
+    // the first (broken) UTC run kept them in both days.
+    const rec = (smsTime: string) => ({ source: "WorldApp", destination: "22248654486", smsTime, smsOutTime: smsTime, mno: "MRT_60910" });
+    const rows = filterRecordsToUtcDays([
+      rec("02-12-2026 02:32:55"),
+      rec("02-12-2026 02:31:29"),
+      rec("02-12-2026 01:32:54"),
+    ], "2026-12-02", "2026-12-02");
+    expect(rows).toEqual([]);
+    const rowsDec1 = filterRecordsToUtcDays([
+      rec("02-12-2026 02:32:55"),
+      rec("02-12-2026 02:31:29"),
+      rec("02-12-2026 01:32:54"),
+    ], "2026-12-01", "2026-12-01");
+    expect(rowsDec1).toHaveLength(3);
   });
 });
 
