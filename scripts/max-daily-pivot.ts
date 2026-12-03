@@ -17,6 +17,9 @@
  *   ./node_modules/.bin/tsx scripts/max-daily-pivot.ts [--sheet <path>] <date> [<date> ...]
  * e.g. ./node_modules/.bin/tsx scripts/max-daily-pivot.ts 2026-11-28 2026-11-29 2026-11-30
  *      ./node_modules/.bin/tsx scripts/max-daily-pivot.ts --sheet ~/workspace/max-sheet-dec-2026.xlsx 2026-12-01
+ *      ./node_modules/.bin/tsx scripts/max-daily-pivot.ts --sheet ~/workspace/max-sheet-dec-2026.xlsx --check 2026-12-01=~/workspace/max-check-2026-12-01-company.jsonl 2026-12-01 2026-12-02
+ *   --check <date>=<file> overrides the day's check file, e.g. when the
+ *   company sends its own download for a day (portal checks can undercount).
  * Daily check files are read from ~/workspace/max-check-YYYY-MM-DD.jsonl
  * (falling back to the repo-root zubair-check-YYYY-MM-DD.jsonl).
  * Output: ~/workspace/max-otp-pivot-<first>-<last>.xlsx (single date: <date>.xlsx)
@@ -43,7 +46,8 @@ const HEADER_FILL = { fgColor: { rgb: "FF1F4E78" } };
 const HEADER_FONT = { bold: true, color: { rgb: "FFFFFFFF" } };
 const TOTAL_FILL = { fgColor: { rgb: "FFD9E2F3" } };
 
-function findCheckFile(date: string): string {
+function findCheckFile(date: string, overrides: Record<string, string>): string {
+  if (overrides[date]) return overrides[date].replace(/^~\//, `${os.homedir()}/`);
   const a = path.join(WORKSPACE, `max-check-${date}.jsonl`);
   if (fs.existsSync(a)) return a;
   const b = path.join(REPO_ROOT, `zubair-check-${date}.jsonl`);
@@ -58,6 +62,15 @@ async function main() {
   if (sheetIdx >= 0) {
     sheetPath = argv[sheetIdx + 1].replace(/^~\//, `${os.homedir()}/`);
     argv.splice(sheetIdx, 2);
+  }
+  const checkOverrides: Record<string, string> = {};
+  for (let i = argv.length - 1; i >= 0; i--) {
+    if (argv[i] === "--check" && argv[i + 1]) {
+      const spec = argv[i + 1];
+      const eq = spec.indexOf("=");
+      if (eq > 0) checkOverrides[spec.slice(0, eq)] = spec.slice(eq + 1);
+      argv.splice(i, 2);
+    }
   }
   const dates = argv;
   if (dates.length === 0) throw new Error("pass dates, e.g. 2026-11-28 2026-11-29 2026-11-30");
@@ -79,7 +92,7 @@ async function main() {
   let order = 0;
   const displayName = (raw: string) => raw.charAt(0).toUpperCase() + raw.slice(1);
   for (const [i, date] of dates.entries()) {
-    const file = findCheckFile(date);
+    const file = findCheckFile(date, checkOverrides);
     const rows = fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
     let counted = 0;
     for (const r of rows) {
