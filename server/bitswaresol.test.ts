@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analyzeBsSms, normalizeBsNumber, parseMtSmsTable, shouldFetchNextPage } from "./bitswaresol";
+import { analyzeBsSms, filterRecordsToUtcDays, normalizeBsNumber, parseMtSmsTable, parseSmsTimeUtc, shouldFetchNextPage } from "./bitswaresol";
 
 const TABLE_HTML = `
 <table>
@@ -98,6 +98,31 @@ describe("shouldFetchNextPage", () => {
     // total, so a number with 14 rows stopped after page 0 once the
     // global count passed 14. The per-number count (10) must decide.
     expect(shouldFetchNextPage(10, 14, 10)).toBe(true);
+  });
+});
+
+describe("parseSmsTimeUtc / filterRecordsToUtcDays", () => {
+  it("parses portal Sms Time as UTC", () => {
+    expect(parseSmsTimeUtc("2026-12-01 17:44:21")).toBe(Date.UTC(2026, 11, 1, 17, 44, 21));
+    expect(parseSmsTimeUtc("2026-12-01 05:00")).toBe(Date.UTC(2026, 11, 1, 5, 0, 0));
+    expect(parseSmsTimeUtc("not a time")).toBe(null);
+    expect(parseSmsTimeUtc("")).toBe(null);
+  });
+
+  it("keeps only the rows inside the requested UTC day (05:00–05:00 PKT)", () => {
+    const rec = (smsTime: string) => ({ source: "WorldApp", destination: "639000000001", smsTime, smsOutTime: smsTime, mno: "Globe" });
+    const rows = filterRecordsToUtcDays([
+      rec("2026-11-30 23:00:00"), // UTC Nov 30 — rides along in the portal's Dec 1 (PKT) fetch
+      rec("2026-12-01 04:59:00"), // UTC Dec 1, early — keep
+      rec("2026-12-01 19:30:00"), // UTC Dec 1, evening — keep (the slice the PKT day misses)
+      rec("2026-12-02 01:00:00"), // UTC Dec 2 — drop for a Dec 1 check
+      rec(""), // unparseable — kept (fail open)
+    ], "2026-12-01", "2026-12-01");
+    expect(rows.map((r) => r.smsTime)).toEqual([
+      "2026-12-01 04:59:00",
+      "2026-12-01 19:30:00",
+      "",
+    ]);
   });
 });
 

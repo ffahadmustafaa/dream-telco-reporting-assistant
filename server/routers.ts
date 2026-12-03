@@ -899,6 +899,8 @@ export const appRouter = router({
       dateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
       dateTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
       numbers: z.array(z.string().max(32)).min(1).max(2000),
+      // UTC calendar days (05:00–05:00 PKT) instead of the portal's PKT days.
+      utcDays: z.boolean().optional(),
     })).mutation(async ({ input }) => {
       if (input.dateFrom > input.dateTo) throw new Error("From date must be on or before To date.");
       const config = getBitswaresolConfig();
@@ -910,6 +912,7 @@ export const appRouter = router({
         dateFrom: input.dateFrom,
         dateTo: input.dateTo,
         numbers: input.numbers,
+        utcDays: input.utcDays ?? false,
       }, config.baseUrl);
       return { ...result, dateFrom: input.dateFrom, dateTo: input.dateTo };
     }),

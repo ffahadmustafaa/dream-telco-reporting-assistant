@@ -230,10 +230,48 @@ export function parseMtSmsTable(html: string): BsSmsRecord[] {
   return records;
 }
 
+/**
+ * Parse a portal "YYYY-MM-DD HH:MM:SS" Sms Time as UTC milliseconds.
+ * The portal's export times are UTC (proven 2026-12-03: rows stamped
+ * 19:00–24:00 on Dec 1 appear in the portal's Dec 2 query, not Dec 1).
+ * Returns null when the value does not parse.
+ */
+export function parseSmsTimeUtc(value: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/.exec(value.trim());
+  if (!m) return null;
+  return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] ?? 0));
+}
+
+/**
+ * Keep only the records whose Sms Time falls in the UTC calendar days
+ * [dateFrom 00:00 UTC, dateTo+1 00:00 UTC). Records with an unparseable
+ * time are kept (fail open — they were fetched for these dates).
+ */
+export function filterRecordsToUtcDays(
+  records: BsSmsRecord[],
+  dateFrom: string,
+  dateTo: string,
+): BsSmsRecord[] {
+  const start = Date.parse(`${dateFrom}T00:00:00Z`);
+  const end = Date.parse(`${dateTo}T00:00:00Z`) + 24 * 60 * 60 * 1000;
+  return records.filter((r) => {
+    const t = parseSmsTimeUtc(r.smsTime);
+    return t === null || (t >= start && t < end);
+  });
+}
+
 export interface BsCheckOptions {
   dateFrom: string;
   dateTo: string;
   numbers: string[];
+  /**
+   * When true, treat the requested range as UTC calendar days. The portal
+   * filters its dates in PKT (UTC+5) — its "Dec 1" is Nov 30 19:00 UTC to
+   * Dec 1 19:00 UTC — so a UTC day (05:00–05:00 PKT) straddles two portal
+   * days. We fetch the overlapping portal days and keep only the records
+   * inside the UTC day(s).
+   */
+  utcDays?: boolean;
 }
 
 export interface BsCheckResult {
@@ -355,6 +393,13 @@ export async function fetchBitswaresolSms(
 
   // Per-number queries (exact match on the portal side), small
   // concurrency with a delay between requests so we don't hammer it.
+  // In UTC-day mode the portal's PKT days are fetched one day past the
+  // requested end, because a UTC day ends 05:00 PKT the next day.
+  const fetchTo = opts.utcDays
+    ? new Date(Date.parse(`${opts.dateTo}T00:00:00Z`) + 24 * 60 * 60 * 1000)
+        .toISOString()
+        .slice(0, 10)
+    : opts.dateTo;
   const queue = [...numbers];
   const workers = Array.from({ length: 4 }, async () => {
     while (queue.length) {
@@ -365,7 +410,7 @@ export async function fetchBitswaresolSms(
         const html = await fetchReportPage(baseUrl, cookie, {
           destination: num,
           dateFrom: opts.dateFrom,
-          dateTo: opts.dateTo,
+          dateTo: fetchTo,
           page,
         });
         const recs = parseMtSmsTable(html);
@@ -384,10 +429,15 @@ export async function fetchBitswaresolSms(
   });
   await Promise.all(workers);
 
-  const analysis = analyzeBsSms(numbers, all);
+  // In UTC-day mode, trim the fetched portal days down to the requested
+  // UTC calendar days (05:00–05:00 PKT).
+  const records = opts.utcDays
+    ? filterRecordsToUtcDays(all, opts.dateFrom, opts.dateTo)
+    : all;
+  const analysis = analyzeBsSms(numbers, records);
   return {
     ...analysis,
-    smsCount: all.length,
+    smsCount: records.length,
     checkedNumbers: numbers.length,
     skippedNumbers: skipped,
   };
