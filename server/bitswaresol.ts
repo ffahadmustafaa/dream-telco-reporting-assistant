@@ -297,6 +297,26 @@ export function analyzeBsSms(
 }
 
 /**
+ * Paging decision for one number's report: keep fetching while the page
+ * had rows and we still haven't collected THIS number's stated total.
+ * NOTE (2026-12-03): the old loop compared the GLOBAL collected count
+ * against the current number's total, so once a few numbers had been
+ * checked, every later number stopped after page 0 (its rows capped at
+ * ~one page). That is why the Dec 1 portal check showed 635 while the
+ * company's own download showed 1066. `collected` here must always be
+ * the count for this one number, never the global total.
+ */
+export function shouldFetchNextPage(
+  recsLength: number,
+  total: number | null,
+  collectedForNumber: number,
+): boolean {
+  if (recsLength === 0) return false;
+  if (total !== null && collectedForNumber >= total) return false;
+  return true;
+}
+
+/**
  * Log in once, then check each destination number against the portal's
  * MT SMS report for the date range. Returns aggregated results only.
  */
@@ -340,6 +360,7 @@ export async function fetchBitswaresolSms(
     while (queue.length) {
       const num = queue.shift()!;
       let page = 0;
+      let numCollected = 0;
       for (;;) {
         const html = await fetchReportPage(baseUrl, cookie, {
           destination: num,
@@ -348,10 +369,12 @@ export async function fetchBitswaresolSms(
           page,
         });
         const recs = parseMtSmsTable(html);
+        const before = all.length;
         push(recs);
+        // push() dedupes by destination, so the delta is this number's.
+        numCollected += all.length - before;
         const total = parseShowingTotal(html);
-        if (recs.length === 0) break;
-        if (total !== null && all.length >= total) break;
+        if (!shouldFetchNextPage(recs.length, total, numCollected)) break;
         page++;
         if (page > 50) break;
         await sleep(300);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analyzeBsSms, normalizeBsNumber, parseMtSmsTable } from "./bitswaresol";
+import { analyzeBsSms, normalizeBsNumber, parseMtSmsTable, shouldFetchNextPage } from "./bitswaresol";
 
 const TABLE_HTML = `
 <table>
@@ -72,6 +72,32 @@ describe("parseMtSmsTable", () => {
         `<table><tr><th>Source</th><th>Destination</th><th>Sms Time</th><th>Sms Out Time</th><th>MNO</th><th>Text</th></tr></table>`,
       ),
     ).toEqual([]);
+  });
+});
+
+describe("shouldFetchNextPage", () => {
+  it("keeps fetching while this number's total is not reached", () => {
+    expect(shouldFetchNextPage(10, 17, 10)).toBe(true);
+  });
+
+  it("stops once this number's total is collected", () => {
+    expect(shouldFetchNextPage(7, 17, 17)).toBe(false);
+  });
+
+  it("stops on an empty page", () => {
+    expect(shouldFetchNextPage(0, 17, 5)).toBe(false);
+    expect(shouldFetchNextPage(0, null, 0)).toBe(false);
+  });
+
+  it("keeps fetching when the page shows no total", () => {
+    expect(shouldFetchNextPage(10, null, 10)).toBe(true);
+  });
+
+  it("does not stop early just because many rows were collected for OTHER numbers (Dec 1 regression)", () => {
+    // Old code compared the global collected count to this number's
+    // total, so a number with 14 rows stopped after page 0 once the
+    // global count passed 14. The per-number count (10) must decide.
+    expect(shouldFetchNextPage(10, 14, 10)).toBe(true);
   });
 });
 
