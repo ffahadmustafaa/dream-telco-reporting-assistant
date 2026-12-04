@@ -41,6 +41,10 @@ const OVERRIDES: Record<string, Record<string, number>> = {
   Mehak: { "2026-11-28": 0, "2026-11-29": 18, "2026-11-30": 30 },
 };
 
+// Testers removed from the report on Fahad's order (lowercase names).
+// Ilyas left the team 2026-12-04 — his 20 numbers moved to Shumaila.
+const EXCLUDE_TESTERS = new Set(["ilyas"]);
+
 // Professional fills: header row dark blue / white text, grand total light blue.
 const HEADER_FILL = { fgColor: { rgb: "FF1F4E78" } };
 const HEADER_FONT = { bold: true, color: { rgb: "FFFFFFFF" } };
@@ -72,6 +76,19 @@ async function main() {
       argv.splice(i, 2);
     }
   }
+  // --map <date>=<team-map.json> overrides the sheet's team map for one
+  // day. Needed when the supervisor sends a new sheet with changed
+  // assignments: past days keep their original map (never change past
+  // days), the new day uses the new sheet's map.
+  const mapOverrides: Record<string, string> = {};
+  for (let i = argv.length - 1; i >= 0; i--) {
+    if (argv[i] === "--map" && argv[i + 1]) {
+      const spec = argv[i + 1];
+      const eq = spec.indexOf("=");
+      if (eq > 0) mapOverrides[spec.slice(0, eq)] = spec.slice(eq + 1).replace(/^~\//, `${os.homedir()}/`);
+      argv.splice(i, 2);
+    }
+  }
   const dates = argv;
   if (dates.length === 0) throw new Error("pass dates, e.g. 2026-11-28 2026-11-29 2026-11-30");
   dates.sort();
@@ -91,13 +108,25 @@ async function main() {
   const byTester = new Map<string, { tl: string; days: number[]; order: number }>();
   let order = 0;
   const displayName = (raw: string) => raw.charAt(0).toUpperCase() + raw.slice(1);
+  const mapCache = new Map<string, Map<string, { tester: string; tl: string }>>();
+  const teamFor = (date: string) => {
+    const override = mapOverrides[date];
+    if (!override) return team;
+    if (!mapCache.has(date)) {
+      const json = JSON.parse(fs.readFileSync(override, "utf8")) as Record<string, { tester: string; tl: string }>;
+      mapCache.set(date, new Map(Object.entries(json)));
+    }
+    return mapCache.get(date)!;
+  };
   for (const [i, date] of dates.entries()) {
     const file = findCheckFile(date, checkOverrides);
     const rows = fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const dayTeam = teamFor(date);
     let counted = 0;
     for (const r of rows) {
-      const t = team.get(r.number);
+      const t = dayTeam.get(r.number);
       if (!t || !t.tester) continue; // no-tester numbers are excluded
+      if (EXCLUDE_TESTERS.has(t.tester.toLowerCase())) continue; // removed tester
       const key = t.tester.toLowerCase();
       let entry = byTester.get(key);
       if (!entry) {
