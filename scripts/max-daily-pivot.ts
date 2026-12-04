@@ -39,6 +39,7 @@ const REPO_ROOT = path.join(os.homedir(), "workspace", "dream-telco-manus");
 const OVERRIDES: Record<string, Record<string, number>> = {
   Shanzy: { "2026-11-28": 240, "2026-11-29": 240, "2026-11-30": 156 },
   Mehak: { "2026-11-28": 0, "2026-11-29": 18, "2026-11-30": 30 },
+  Mujahid: { "2026-12-03": 0 }, // Fahad 2026-12-04: Mujahid's 3 Dec OTPs do not count
 };
 
 // Testers removed from the report on Fahad's order (lowercase names).
