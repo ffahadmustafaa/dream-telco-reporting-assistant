@@ -271,6 +271,37 @@ export function wnRangeEnd(date: string): string {
   return `${date}.23.59`;
 }
 
+/**
+ * Parse a Whitenoise SMS timestamp ("YYYY-MM-DD HH:MM:SS") to epoch
+ * milliseconds. Script fetches carry no timezone, so the portal's times
+ * are UTC (proven 2026-12-01: the Hira rows stamped 04:51 PKT in the
+ * browser show as 23:51 UTC the previous day in script fetches).
+ * Returns null when the value does not parse.
+ */
+export function parseWnTimeUtc(value: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/.exec(value.trim());
+  if (!m) return null;
+  return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] ?? 0));
+}
+
+/**
+ * PKT-day range for a "today" check, in the portal's YYYY-MM-DD.HH.MM
+ * format. The portal renders/filters times in the SESSION timezone;
+ * script fetches carry no timezone, so they are UTC. A PKT day D
+ * therefore runs (D−1) 19:00 UTC → D 19:00 UTC. PROVEN 2026-12-01:
+ * the Hira check showed 2 OTPs on the first number with a plain
+ * Nov-30 UTC range but the browser-proven 4 with this shifted range.
+ * Never use a plain midnight-to-midnight UTC range for a PKT day —
+ * it misses the early-morning PKT records (e.g. 04:51 PKT = 23:51 UTC
+ * the previous day).
+ */
+export function wnPktDayRange(date: string): { dateFrom: string; dateTo: string } {
+  const day = new Date(`${date}T00:00:00Z`);
+  const prev = new Date(day.getTime() - 24 * 60 * 60 * 1000);
+  const fmt = (d: Date) => d.toISOString().slice(0, 10);
+  return { dateFrom: `${fmt(prev)}.19.00`, dateTo: `${fmt(day)}.19.00` };
+}
+
 export interface OtpPerNumber {
   tester: string;
   teamLeader: string;

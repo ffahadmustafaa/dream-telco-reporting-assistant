@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analyzeBsSms, filterRecordsToUtcDays, normalizeBsNumber, parseMtSmsTable, parseSmsTimeUtc, shouldFetchNextPage } from "./bitswaresol";
+import { analyzeBsSms, filterRecordsToUtcDays, filterRecordsToWindow, normalizeBsNumber, parseMtSmsTable, parseSmsTimeUtc, shouldFetchNextPage } from "./bitswaresol";
 
 const TABLE_HTML = `
 <table>
@@ -148,6 +148,23 @@ describe("parseSmsTimeUtc / filterRecordsToUtcDays", () => {
       rec("02-12-2026 01:32:54"),
     ], "2026-12-01", "2026-12-01");
     expect(rowsDec1).toHaveLength(3);
+  });
+});
+
+describe("filterRecordsToWindow", () => {
+  it("keeps only records inside [start, end) and drops unparseable times", () => {
+    const rec = (smsTime: string) => ({ source: "SHEIN", destination: "639000000001", smsTime, smsOutTime: smsTime, mno: "Globe" });
+    // Window 2026-12-05 07:00 → 10:00 UTC. Display times are PKT (+5h).
+    const start = Date.UTC(2026, 11, 5, 7, 0, 0);
+    const end = Date.UTC(2026, 11, 5, 10, 0, 0);
+    const rows = filterRecordsToWindow([
+      rec("05-12-2026 11:59:59"), // PKT 11:59 = UTC 06:59 — just before, drop
+      rec("05-12-2026 12:00:00"), // PKT 12:00 = UTC 07:00 — keep (start inclusive)
+      rec("05-12-2026 14:30:00"), // PKT 14:30 = UTC 09:30 — keep
+      rec("05-12-2026 15:00:00"), // PKT 15:00 = UTC 10:00 — drop (end exclusive)
+      rec(""), // unparseable — dropped (unlike the UTC-day filter)
+    ], start, end);
+    expect(rows.map((r) => r.smsTime)).toEqual(["05-12-2026 12:00:00", "05-12-2026 14:30:00"]);
   });
 });
 

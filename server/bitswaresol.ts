@@ -288,6 +288,19 @@ export interface BsCheckOptions {
   utcDays?: boolean;
 }
 
+/**
+ * Keep only the records whose Sms Time falls in [startMs, endMs).
+ * Unlike filterRecordsToUtcDays, records with an unparseable time are
+ * DROPPED — for a short rolling window (e.g. 3 hours) a time we cannot
+ * place must not be counted as inside the window.
+ */
+export function filterRecordsToWindow(records: BsSmsRecord[], startMs: number, endMs: number): BsSmsRecord[] {
+  return records.filter((r) => {
+    const t = parseSmsTimeUtc(r.smsTime);
+    return t !== null && t >= startMs && t < endMs;
+  });
+}
+
 export interface BsCheckResult {
   perNumber: Array<{
     number: string;
@@ -369,15 +382,18 @@ export function shouldFetchNextPage(
 }
 
 /**
- * Log in once, then check each destination number against the portal's
- * MT SMS report for the date range. Returns aggregated results only.
+ * Log in once, then fetch the raw MT SMS records for the given numbers
+ * and portal date range (portal PKT days). Records are deduplicated.
+ * This is the shared fetcher behind both fetchBitswaresolSms (daily
+ * checks, which aggregate afterwards) and the 3-hourly job (which
+ * filters the records to its rolling window first).
  */
-export async function fetchBitswaresolSms(
+export async function fetchBsRecords(
   username: string,
   password: string,
   opts: BsCheckOptions,
   baseUrl: string = BS_DEFAULT_BASE,
-): Promise<BsCheckResult> {
+): Promise<{ records: BsSmsRecord[]; checkedNumbers: number; skippedNumbers: number }> {
   const cookie = await bitswaresolLogin(baseUrl, username, password);
 
   // Normalize + dedupe the requested numbers; drop anything unusable.
@@ -443,6 +459,22 @@ export async function fetchBitswaresolSms(
   });
   await Promise.all(workers);
 
+  return { records: all, checkedNumbers: numbers.length, skippedNumbers: skipped };
+}
+
+/**
+ * Log in once, then check each destination number against the portal's
+ * MT SMS report for the date range. Returns aggregated results only.
+ */
+export async function fetchBitswaresolSms(
+  username: string,
+  password: string,
+  opts: BsCheckOptions,
+  baseUrl: string = BS_DEFAULT_BASE,
+): Promise<BsCheckResult> {
+  const { records: all, checkedNumbers, skippedNumbers } = await fetchBsRecords(username, password, opts, baseUrl);
+  const numbers = Array.from(new Set(opts.numbers.map((n) => normalizeBsNumber(n)).filter(Boolean)));
+
   // In UTC-day mode, trim the fetched portal days down to the requested
   // UTC calendar days (05:00–05:00 PKT).
   const records = opts.utcDays
@@ -452,7 +484,7 @@ export async function fetchBitswaresolSms(
   return {
     ...analysis,
     smsCount: records.length,
-    checkedNumbers: numbers.length,
-    skippedNumbers: skipped,
+    checkedNumbers,
+    skippedNumbers,
   };
 }

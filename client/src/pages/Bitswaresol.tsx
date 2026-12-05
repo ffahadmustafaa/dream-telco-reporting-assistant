@@ -3,6 +3,7 @@ import { trpc } from "@/lib/trpc";
 import { loadXlsx } from "@/lib/xlsx";
 import { extractNumbers } from "@/lib/phoneService";
 import { buildPerTesterSheets, buildTesterSummary, type SheetRow } from "@/lib/sheetTools";
+import { PortalReportHistory, PortalReportSummary, type PortalReportData } from "@/components/PortalReportSection";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -80,6 +81,26 @@ export function BitswaresolCheck() {
   }
 
   const numbers = parsePastedNumbers(pastedText);
+  /** Today's saved MAX report, made from the separated sheet above. */
+  const makeReport = trpc.portalReports.makeReport.useMutation();
+  const [todayReport, setTodayReport] = useState<PortalReportData | null>(null);
+
+  const makeTodayReport = async () => {
+    if (!sheetRows.length) return;
+    try {
+      const data = await makeReport.mutateAsync({
+        portal: "max",
+        sheetName: sheetFileName,
+        rows: sheetRows.map((r) => ({ number: r.withNdc, tester: r.tester, teamLeader: r.teamLeader })),
+      });
+      setTodayReport(data as unknown as PortalReportData);
+      await utils.portalReports.list.invalidate();
+      toast.success(`Today's report saved — ${data.grandTotal} OTP across ${data.numbersChecked} numbers`);
+      document.getElementById("bs-today-report")?.scrollIntoView({ behavior: "smooth" });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "The report failed");
+    }
+  };
 
   /** Read a supervisor sheet (.xlsx/.xls/.csv), pull every number out of
    * every cell (cells may read "ufone 92335518204"), and split each into
@@ -397,6 +418,31 @@ export function BitswaresolCheck() {
         </>}
       </CardContent>
     </Card>
+
+    <Card id="bs-today-report" className="border-slate-200 shadow-none">
+      <CardHeader>
+        <CardTitle className="text-base">Today&apos;s report</CardTitle>
+        <p className="text-xs text-slate-500">Make today&apos;s OTP report from the portal using the separated sheet above — per tester, per app, and no-tester totals, saved under Portal Reports. Re-checking today replaces only today&apos;s report; past days are never changed.</p>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {sheetRows.length === 0 && (
+          <p className="text-xs text-slate-500">Upload a sheet above first — the report needs the tester and team leader assigned to each number.</p>
+        )}
+        {sheetRows.length > 0 && (
+          <div className="flex flex-wrap items-center gap-3">
+            <Button onClick={() => void makeTodayReport()} disabled={makeReport.isPending} className="bg-emerald-600 hover:bg-emerald-700">
+              {makeReport.isPending ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Checking the portal…</> : "Make today's report from portal"}
+            </Button>
+            <p className="text-xs text-slate-500">{sheetRows.length} numbers · today (PKT day)</p>
+          </div>
+        )}
+        {makeReport.isPending && (
+          <p className="text-xs text-slate-500">Checking {sheetRows.length} numbers on the portal — this can take a few minutes for a full sheet.</p>
+        )}
+        {todayReport && <PortalReportSummary report={todayReport} />}
+      </CardContent>
+    </Card>
+    <PortalReportHistory portal="max" />
 
     <Card className="border-slate-200 shadow-none">
       <CardHeader><CardTitle className="text-base">Saved sheets</CardTitle><p className="text-xs text-slate-500">Sheets you saved stay here — load one back to edit its assignments, or download it again. Saving a file name that already exists updates that sheet.</p></CardHeader>

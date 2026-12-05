@@ -98,6 +98,7 @@ import { compileDailyReport } from "./scheduledReports";
 import { deliverDailyReport, deliverReportTo, reportAutomationStatus, reportDeliveryConfig, sendRegistrationOtpEmail } from "./reportDelivery";
 import { analyzeOtp, fetchWhitenoiseSms, getWhitenoiseConfig, getWhitenoiseRoster, parseManualSmsLog, reserveWhitenoiseNumber, saveWhitenoiseCredentials, saveWhitenoiseRoster, wnRangeEnd, wnRangeStart, type WnSmsRecord } from "./whitenoise";
 import { fetchBitswaresolSms, getBitswaresolConfig, getBitswaresolPassword } from "./bitswaresol";
+import { buildPortalReport, deletePortalReport, get3hStatus, getPortalActiveSheet, getPortalReport, getPortalReportsConfig, listPortalReports, pktToday, runPortalCheck, savePortalActiveSheet, savePortalReport, tick3h } from "./portalReports";
 import { answerWorkspaceQuestion, parseAssistantCommand, parseQuestionDateRange, type AssistantCommand, type WorkspaceSnapshot } from "./aiAssistant";
 import { answerDatasetQuestion, parseWorkbook, summarizeDataset } from "./aiDataset";
 
@@ -964,6 +965,96 @@ export const appRouter = router({
     deleteSheet: superAdminProcedure.input(z.object({ id: z.number() })).mutation(async ({ input }) => {
       if (!isDbConfigured()) throw new Error("Database is unavailable");
       await deleteBitswaresolSheet(input.id);
+      return { success: true };
+    }),
+  }),
+  /**
+   * Portal Reports — super-admin-only daily OTP reports from the three
+   * portals (Whitenoise, MAX/Bitswaresol, SuperX). The admin uploads a
+   * numbers sheet, assigns tester / team leader per number, and the
+   * server checks every number on the portal for one PKT day.
+   * A report is unique per (portal, date, period): re-checking the same
+   * day replaces only that day's report — past days are never touched.
+   * See server/portalReports.ts. Message text is never stored.
+   */
+  portalReports: router({
+    getConfig: superAdminProcedure.query(() => getPortalReportsConfig()),
+    /**
+     * Check one PKT day on a portal for the given sheet rows and save
+     * the report. `date` defaults to today (PKT); an explicit date must
+     * not be in the future. Returns the saved report in full.
+     */
+    makeReport: superAdminProcedure.input(z.object({
+      portal: z.enum(["whitenoise", "max", "superx"]),
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      sheetName: z.string().max(200).optional(),
+      rows: z.array(z.object({
+        number: z.string().max(32),
+        tester: z.string().max(64),
+        teamLeader: z.string().max(64),
+      })).min(1).max(2000),
+    })).mutation(async ({ input }) => {
+      if (!isDbConfigured()) throw new Error("Database is unavailable");
+      const date = input.date ?? pktToday();
+      if (date > pktToday()) throw new Error("Cannot make a report for a future date.");
+      const run = await runPortalCheck(input.portal, date, input.rows);
+      const built = buildPortalReport(input.portal, date, input.sheetName ?? "", run.rows);
+      const saved = await savePortalReport(built);
+      // The sheet used for a daily report becomes the portal's active
+      // sheet — the automatic 3-hourly job checks the latest sheet.
+      await savePortalActiveSheet(input.portal, input.sheetName ?? "", input.rows);
+      return { ...saved, checkedNumbers: run.checkedNumbers, skippedNumbers: run.skippedNumbers };
+    }),
+    /**
+     * Set the active sheet for a portal (the latest upload wins). The
+     * automatic 3-hourly job checks this sheet's numbers.
+     */
+    saveActiveSheet: superAdminProcedure.input(z.object({
+      portal: z.enum(["whitenoise", "max", "superx"]),
+      sheetName: z.string().max(200),
+      rows: z.array(z.object({
+        number: z.string().max(32),
+        tester: z.string().max(64),
+        teamLeader: z.string().max(64),
+      })).min(1).max(2000),
+    })).mutation(async ({ input }) => {
+      if (!isDbConfigured()) throw new Error("Database is unavailable");
+      const sheet = await savePortalActiveSheet(input.portal, input.sheetName, input.rows);
+      return { portal: sheet.portal, sheetName: sheet.sheetName, rowCount: sheet.rows.length, updatedAt: sheet.updatedAt };
+    }),
+    getActiveSheet: superAdminProcedure.input(z.object({ portal: z.enum(["whitenoise", "max", "superx"]) })).query(async ({ input }) => {
+      if (!isDbConfigured()) return null;
+      const sheet = await getPortalActiveSheet(input.portal);
+      return sheet ? { portal: sheet.portal, sheetName: sheet.sheetName, rowCount: sheet.rows.length, updatedAt: sheet.updatedAt } : null;
+    }),
+    /** Per-portal 3-hourly status: active sheet + running/latest job. */
+    get3hStatus: superAdminProcedure.query(async () => {
+      if (!isDbConfigured()) return [];
+      return get3hStatus();
+    }),
+    /**
+     * Run one 3-hourly ticker pass now (same work the Vercel cron does
+     * every 10 minutes). Starts new 3-hour windows when due and
+     * advances running jobs by as many chunks as fit in the budget.
+     */
+    run3hTick: superAdminProcedure.mutation(async () => {
+      if (!isDbConfigured()) throw new Error("Database is unavailable");
+      return tick3h();
+    }),
+    /** Past reports, newest first. Per-number rows are left out — fetch one report with `get` for those. */
+    list: superAdminProcedure.input(z.object({ portal: z.enum(["whitenoise", "max", "superx"]).optional() })).query(async ({ input }) => {
+      if (!isDbConfigured()) return [];
+      const reports = await listPortalReports(input.portal);
+      return reports.map(({ perNumber: _perNumber, ...rest }) => rest);
+    }),
+    get: superAdminProcedure.input(z.object({ id: z.number() })).query(async ({ input }) => {
+      const report = await getPortalReport(input.id);
+      if (!report) throw new Error("Report not found");
+      return report;
+    }),
+    delete: superAdminProcedure.input(z.object({ id: z.number() })).mutation(async ({ input }) => {
+      if (!isDbConfigured()) throw new Error("Database is unavailable");
+      await deletePortalReport(input.id);
       return { success: true };
     }),
   }),

@@ -228,6 +228,84 @@ export type BitswaresolSheet = {
   updatedAt: Date;
 };
 
+/** One number's OTP counts inside a saved portal report. */
+export type PortalReportNumberRow = {
+  number: string;
+  tester: string;
+  teamLeader: string;
+  total: number;
+  byApp: Array<{ app: string; count: number }>;
+};
+
+/**
+ * A saved "Portal Reports" report for one portal (whitenoise / max /
+ * superx). `period` is "day" for the on-demand daily report and "3h"
+ * for the automatic 3-hourly report. grandTotal counts every SMS,
+ * including no-tester numbers; perTester excludes them (noTesterTotal
+ * carries them separately). `perTesterApps` is ONLY filled for 3h
+ * reports — the daily report never includes a per-tester application
+ * breakdown (it has per-tester totals + overall app totals only).
+ * `windowStart`/`windowEnd` are ISO timestamps of the 3-hour window
+ * (3h reports only); `date` is the PKT date the window ends on.
+ */
+export type PortalReport = {
+  id: number;
+  portal: "whitenoise" | "max" | "superx";
+  date: string; // YYYY-MM-DD, PKT day
+  period: "day" | "3h";
+  windowStart?: string;
+  windowEnd?: string;
+  sheetName: string;
+  numbersChecked: number;
+  perTester: Array<{ tester: string; teamLeader: string; total: number }>;
+  perTesterApps?: Array<{ tester: string; apps: Array<{ app: string; count: number }> }>;
+  perApp: Array<{ app: string; count: number }>;
+  noTesterTotal: number;
+  grandTotal: number;
+  perNumber: PortalReportNumberRow[];
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+/** The active numbers sheet for one portal — the latest sheet the admin
+ * uploaded (or used for a daily report). The automatic 3-hourly job
+ * checks this sheet's numbers. One row per portal, replaced on upload. */
+export type PortalActiveSheet = {
+  portal: "whitenoise" | "max" | "superx";
+  sheetName: string;
+  rows: Array<{ number: string; tester: string; teamLeader: string }>;
+  updatedAt: Date;
+};
+
+/**
+ * Progress of one automatic 3-hourly run. A full sheet check (~2600
+ * numbers, ~6-7 minutes) does not fit in a single serverless
+ * invocation, so the ticker processes the sheet in small chunks and
+ * stores progress here; each tick resumes where the last one stopped.
+ * `sheetRows` is a snapshot of the active sheet taken when the job
+ * started, so a later upload cannot mix into a running job.
+ * `results` are compact per-number rows:
+ * [number, tester, teamLeader, total, "APP xN, APP xN"].
+ */
+export type PortalReportJob = {
+  id: number;
+  portal: "whitenoise" | "max" | "superx";
+  date: string; // PKT date the window ends on
+  period: "3h";
+  windowStart: string; // ISO timestamp
+  windowEnd: string; // ISO timestamp
+  sheetName: string;
+  sheetRows: Array<{ number: string; tester: string; teamLeader: string }>;
+  totalNumbers: number;
+  processedNumbers: number;
+  status: "running" | "done" | "failed";
+  error?: string;
+  reportId?: number;
+  results: string[][];
+  createdAt: Date;
+  updatedAt: Date;
+};
+
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
@@ -249,6 +327,9 @@ const COLLECTIONS = {
   auditLogs: "audit_logs",
   appSettings: "app_settings",
   bitswaresolSheets: "bitswaresol_sheets",
+  portalReports: "portal_reports",
+  portalActiveSheets: "portal_active_sheets",
+  portalReportJobs: "portal_report_jobs",
 } as const;
 
 type CollectionKey = keyof typeof COLLECTIONS;
@@ -1078,6 +1159,127 @@ export async function saveBitswaresolSheet(fileName: string, rows: string[][]): 
 
 export async function deleteBitswaresolSheet(id: number): Promise<void> {
   await deleteOne("bitswaresolSheets", id);
+}
+
+// ---------------------------------------------------------------------------
+// Portal Reports (one saved daily report per portal + date)
+// ---------------------------------------------------------------------------
+
+export async function listPortalReports(portal?: PortalReport["portal"]): Promise<PortalReport[]> {
+  const rows = await listAll<PortalReport>("portalReports");
+  const filtered = portal ? rows.filter((r) => r.portal === portal) : rows;
+  return filtered.sort((a, b) => {
+    if (a.date !== b.date) return a.date < b.date ? 1 : -1;
+    const aw = a.windowStart ?? "";
+    const bw = b.windowStart ?? "";
+    if (aw !== bw) return aw < bw ? 1 : -1;
+    return b.id - a.id;
+  });
+}
+
+export async function getPortalReport(id: number): Promise<PortalReport | undefined> {
+  return getById<PortalReport>("portalReports", id);
+}
+
+/**
+ * Save a portal report. RE-CHECK RULE (never silently overwrite history):
+ * a report is unique per (portal, date, period) for daily reports, and
+ * per (portal, date, period, windowStart) for 3h reports — several 3h
+ * windows happen on the same day, so the window is part of the key.
+ * Re-checking the same day (or re-running the same window) REPLACES
+ * only that report — the same record is updated in place (same id, new
+ * updatedAt) — past days/windows are never touched.
+ */
+export async function savePortalReport(
+  report: Omit<PortalReport, "id" | "createdAt" | "updatedAt">,
+): Promise<PortalReport> {
+  const existing = (await listPortalReports(report.portal)).find(
+    (r) =>
+      r.date === report.date &&
+      r.period === report.period &&
+      (report.period !== "3h" || r.windowStart === report.windowStart),
+  );
+  const now = new Date();
+  if (existing) {
+    await updateOne("portalReports", existing.id, { ...report, updatedAt: now });
+    return { ...existing, ...report, updatedAt: now };
+  }
+  const id = await insertOne("portalReports", { ...report, createdAt: now, updatedAt: now });
+  return { id, ...report, createdAt: now, updatedAt: now };
+}
+
+export async function deletePortalReport(id: number): Promise<void> {
+  await deleteOne("portalReports", id);
+}
+
+// ---------------------------------------------------------------------------
+// Portal active sheets (latest uploaded sheet per portal — the 3-hourly
+// job checks this sheet) and 3-hourly job progress
+// ---------------------------------------------------------------------------
+
+export async function getPortalActiveSheet(portal: PortalReport["portal"]): Promise<PortalActiveSheet | undefined> {
+  const db = getFirestoreDb();
+  if (!db) return undefined;
+  const snap = await db.collection(COLLECTIONS.portalActiveSheets).doc(portal).get();
+  if (!snap.exists) return undefined;
+  return fromDoc<PortalActiveSheet>(snap as never);
+}
+
+export async function listPortalActiveSheets(): Promise<PortalActiveSheet[]> {
+  return listAll<PortalActiveSheet>("portalActiveSheets");
+}
+
+/** Remove the active sheet for a portal (restores the "no sheet" state). */
+export async function deletePortalActiveSheet(portal: PortalReport["portal"]): Promise<void> {
+  const db = getFirestoreDb();
+  if (!db) return;
+  await db.collection(COLLECTIONS.portalActiveSheets).doc(portal).delete();
+}
+
+/** Set (replace) the active sheet for a portal — the latest upload wins. */
+export async function savePortalActiveSheet(
+  portal: PortalReport["portal"],
+  sheetName: string,
+  rows: Array<{ number: string; tester: string; teamLeader: string }>,
+): Promise<PortalActiveSheet> {
+  const db = requireDb();
+  const now = new Date();
+  const clean = rows.map((r) => ({
+    number: String(r.number ?? "").replace(/\D/g, ""),
+    tester: String(r.tester ?? "").trim(),
+    teamLeader: String(r.teamLeader ?? "").trim(),
+  }));
+  await db
+    .collection(COLLECTIONS.portalActiveSheets)
+    .doc(portal)
+    .set(toFirestoreData({ portal, sheetName, rows: clean, updatedAt: now }) as Record<string, unknown>);
+  return { portal, sheetName, rows: clean, updatedAt: now };
+}
+
+export async function listPortalReportJobs(portal?: PortalReport["portal"]): Promise<PortalReportJob[]> {
+  const rows = await listAll<PortalReportJob>("portalReportJobs");
+  const filtered = portal ? rows.filter((j) => j.portal === portal) : rows;
+  return filtered.sort((a, b) => b.id - a.id);
+}
+
+export async function getPortalReportJob(id: number): Promise<PortalReportJob | undefined> {
+  return getById<PortalReportJob>("portalReportJobs", id);
+}
+
+export async function insertPortalReportJob(
+  job: Omit<PortalReportJob, "id" | "createdAt" | "updatedAt">,
+): Promise<PortalReportJob> {
+  const now = new Date();
+  const id = await insertOne("portalReportJobs", { ...job, createdAt: now, updatedAt: now });
+  return { id, ...job, createdAt: now, updatedAt: now };
+}
+
+export async function updatePortalReportJob(id: number, patch: Partial<PortalReportJob>): Promise<void> {
+  await updateOne("portalReportJobs", id, { ...patch, updatedAt: new Date() });
+}
+
+export async function deletePortalReportJob(id: number): Promise<void> {
+  await deleteOne("portalReportJobs", id);
 }
 
 /** Performance rows within [from, to) — used for assistant date-range questions. */

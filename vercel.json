@@ -16,6 +16,10 @@
     {
       "path": "/api/scheduled/dailyReport",
       "schedule": "30 17 * * *"
+    },
+    {
+      "path": "/api/scheduled/portal3h",
+      "schedule": "*/10 * * * *"
     }
   ]
 }

@@ -93,6 +93,7 @@ const menuItems: MenuItem[] = [
     ],
   },
   { icon: MessageSquare, label: "SMS Gateway", path: "/bitswaresol", superOnly: true },
+  { icon: FileBarChart, label: "Portal Reports", path: "/portal-reports", superOnly: true },
 ];
 const SIDEBAR_WIDTH_KEY = "dream-telco-sidebar-width";
 const DEFAULT_WIDTH = 252;
