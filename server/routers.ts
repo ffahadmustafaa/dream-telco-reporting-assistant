@@ -1007,7 +1007,11 @@ export const appRouter = router({
     }),
     /**
      * Set the active sheet for a portal (the latest upload wins). The
-     * automatic 3-hourly job checks this sheet's numbers.
+     * automatic 3-hourly job checks this sheet's numbers. Cap is 3000
+     * (Fahad 2026-12-05): his sheets hold 2600 numbers, and all of them
+     * must be checked when an updated sheet is uploaded. The daily
+     * makeReport cap stays 2000 — that check runs synchronously and
+     * would time out on a full sheet; the daily report stays in chat.
      */
     saveActiveSheet: superAdminProcedure.input(z.object({
       portal: z.enum(["whitenoise", "max", "superx"]),
@@ -1016,7 +1020,7 @@ export const appRouter = router({
         number: z.string().max(32),
         tester: z.string().max(64),
         teamLeader: z.string().max(64),
-      })).min(1).max(2000),
+      })).min(1).max(3000),
     })).mutation(async ({ input }) => {
       if (!isDbConfigured()) throw new Error("Database is unavailable");
       const sheet = await savePortalActiveSheet(input.portal, input.sheetName, input.rows);
