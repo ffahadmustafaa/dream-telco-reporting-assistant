@@ -46,7 +46,7 @@ const OVERRIDES: Record<string, Record<string, number>> = {
 // Ilyas left the team 2026-12-04 — his 20 numbers moved to Shumaila.
 // Fahad 2026-12-06: his name is removed from the Excel entirely (his
 // Dec 4 62 OTPs do not count); his 30 numbers now belong to Khuzaima.
-const EXCLUDE_TESTERS = new Set(["ilyas", "fahad"]);
+const EXCLUDE_TESTERS = new Set(["ilyas", "fahad", "khuzaima"]);
 
 // Professional fills: header row dark blue / white text, grand total light blue.
 const HEADER_FILL = { fgColor: { rgb: "FF1F4E78" } };
