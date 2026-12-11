@@ -46,7 +46,10 @@ const OVERRIDES: Record<string, Record<string, number>> = {
 // Ilyas left the team 2026-12-04 — his 20 numbers moved to Shumaila.
 // Fahad 2026-12-06: his name is removed from the Excel entirely (his
 // Dec 4 62 OTPs do not count); his 30 numbers now belong to Khuzaima.
-const EXCLUDE_TESTERS = new Set(["ilyas", "fahad", "khuzaima"]);
+// Khuzaima removed 2026-12-10 (0 OTPs every day, no values changed).
+// Mehak removed 2026-12-11 — out of the company sheet too; her 21 Excel
+// OTPs (Dec 1: 16, Dec 3: 2, Dec 4: 1, Dec 6: 2) leave the pivot totals.
+const EXCLUDE_TESTERS = new Set(["ilyas", "fahad", "khuzaima", "mehak"]);
 
 // Professional fills: header row dark blue / white text, grand total light blue.
 const HEADER_FILL = { fgColor: { rgb: "FF1F4E78" } };
