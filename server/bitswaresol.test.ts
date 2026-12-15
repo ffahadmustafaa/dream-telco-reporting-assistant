@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analyzeBsSms, filterRecordsToUtcDays, filterRecordsToWindow, normalizeBsNumber, parseMtSmsTable, parseSmsTimeUtc, shouldFetchNextPage } from "./bitswaresol";
+import { analyzeBsSms, filterRecordsToUtcDays, filterRecordsToWindow, normalizeBsNumber, parseMtSmsTable, parseSmsTimeUtc, shouldFetchNextPage, splitRecordsByPktHour } from "./bitswaresol";
 
 const TABLE_HTML = `
 <table>
@@ -165,6 +165,29 @@ describe("filterRecordsToWindow", () => {
       rec(""), // unparseable — dropped (unlike the UTC-day filter)
     ], start, end);
     expect(rows.map((r) => r.smsTime)).toEqual(["05-12-2026 12:00:00", "05-12-2026 14:30:00"]);
+  });
+});
+
+describe("splitRecordsByPktHour", () => {
+  it("splits at 05:00 PKT — before is [00:00, 05:00), after is [05:00, 24:00)", () => {
+    const rec = (smsTime: string) => ({ source: "SHEIN", destination: "639000000001", smsTime, smsOutTime: smsTime, mno: "Globe" });
+    // Display times are PKT. Reporting day is 05:00–24:00 PKT
+    // (Fahad, 2026-12-15); 00:00–05:00 is text-only, never in the report.
+    const { before, after } = splitRecordsByPktHour([
+      rec("15-12-2026 00:00:00"), // PKT midnight — before
+      rec("15-12-2026 04:59:59"), // just before 05:00 — before
+      rec("15-12-2026 05:00:00"), // 05:00 sharp — after (start inclusive)
+      rec("15-12-2026 12:30:00"), // midday — after
+      rec("15-12-2026 23:59:59"), // late evening — after
+      rec(""), // unparseable — after (fail open, totals still add up)
+    ], 5);
+    expect(before.map((r) => r.smsTime)).toEqual(["15-12-2026 00:00:00", "15-12-2026 04:59:59"]);
+    expect(after.map((r) => r.smsTime)).toEqual([
+      "15-12-2026 05:00:00",
+      "15-12-2026 12:30:00",
+      "15-12-2026 23:59:59",
+      "",
+    ]);
   });
 });
 

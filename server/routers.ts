@@ -902,6 +902,10 @@ export const appRouter = router({
       numbers: z.array(z.string().max(32)).min(1).max(2000),
       // UTC calendar days (05:00–05:00 PKT) instead of the portal's PKT days.
       utcDays: z.boolean().optional(),
+      // Split by PKT time of day: main result [splitHourPkt:00, 24:00),
+      // perNumberBefore [00:00, splitHourPkt:00). Reporting day is
+      // 05:00–24:00 PKT (Fahad, 2026-12-15).
+      splitHourPkt: z.number().int().min(0).max(23).optional(),
     })).mutation(async ({ input }) => {
       if (input.dateFrom > input.dateTo) throw new Error("From date must be on or before To date.");
       const config = getBitswaresolConfig();
@@ -914,6 +918,7 @@ export const appRouter = router({
         dateTo: input.dateTo,
         numbers: input.numbers,
         utcDays: input.utcDays ?? false,
+        splitHourPkt: input.splitHourPkt,
       }, config.baseUrl);
       return { ...result, dateFrom: input.dateFrom, dateTo: input.dateTo };
     }),

@@ -286,6 +286,15 @@ export interface BsCheckOptions {
    * inside the UTC day(s).
    */
   utcDays?: boolean;
+  /**
+   * When set (0–23), split the fetched records by PKT time of day:
+   * the main result covers [splitHourPkt:00, 24:00) PKT and the
+   * `perNumberBefore` / `smsCountBefore` fields cover
+   * [00:00, splitHourPkt:00) PKT. Used for the 05:00–24:00 PKT
+   * reporting day (Fahad, 2026-12-15): the 00:00–05:00 portion is
+   * reported in chat text only, never added to the report/pivot.
+   */
+  splitHourPkt?: number;
 }
 
 /**
@@ -301,6 +310,32 @@ export function filterRecordsToWindow(records: BsSmsRecord[], startMs: number, e
   });
 }
 
+/**
+ * Split records by PKT time of day at `splitHour` (0–23): `before`
+ * holds [00:00, splitHour:00) PKT, `after` holds [splitHour:00, 24:00)
+ * PKT. Records with an unparseable time go to `after` (fail open, like
+ * filterRecordsToUtcDays) so before + after always equals the full
+ * fetched set — portal times parse in practice, so this is a no-op
+ * safety net, not an expected path.
+ */
+export function splitRecordsByPktHour(
+  records: BsSmsRecord[],
+  splitHour: number,
+): { before: BsSmsRecord[]; after: BsSmsRecord[] } {
+  const before: BsSmsRecord[] = [];
+  const after: BsSmsRecord[] = [];
+  for (const r of records) {
+    const t = parseSmsTimeUtc(r.smsTime);
+    if (t === null) {
+      after.push(r);
+      continue;
+    }
+    const pktHour = new Date(t + 5 * 60 * 60 * 1000).getUTCHours();
+    (pktHour < splitHour ? before : after).push(r);
+  }
+  return { before, after };
+}
+
 export interface BsCheckResult {
   perNumber: Array<{
     number: string;
@@ -313,6 +348,14 @@ export interface BsCheckResult {
   smsCount: number;
   checkedNumbers: number;
   skippedNumbers: number;
+  /** Present only when splitHourPkt was requested: the [00:00, split) PKT portion. */
+  perNumberBefore?: Array<{
+    number: string;
+    total: number;
+    bySource: Array<{ app: string; count: number }>;
+    byMno: Array<{ mno: string; count: number }>;
+  }>;
+  smsCountBefore?: number;
 }
 
 /**
@@ -480,6 +523,23 @@ export async function fetchBitswaresolSms(
   const records = opts.utcDays
     ? filterRecordsToUtcDays(all, opts.dateFrom, opts.dateTo)
     : all;
+
+  // Optional PKT time-of-day split (reporting day 05:00–24:00 PKT):
+  // main result is [splitHour, 24:00), perNumberBefore is [00:00, splitHour).
+  if (opts.splitHourPkt !== undefined) {
+    const { before, after } = splitRecordsByPktHour(records, opts.splitHourPkt);
+    const analysis = analyzeBsSms(numbers, after);
+    const beforeAnalysis = analyzeBsSms(numbers, before);
+    return {
+      ...analysis,
+      smsCount: after.length,
+      checkedNumbers,
+      skippedNumbers,
+      perNumberBefore: beforeAnalysis.perNumber,
+      smsCountBefore: before.length,
+    };
+  }
+
   const analysis = analyzeBsSms(numbers, records);
   return {
     ...analysis,
