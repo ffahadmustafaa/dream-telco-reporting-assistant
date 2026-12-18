@@ -167,12 +167,12 @@ export default function DashboardLayout({
               />
               <img
                 src={DREAM_TELCO_LOGO}
-                alt="Dream Telco"
+                alt="FM Legends Empire"
                 className="mb-8 h-20 w-20 rounded-2xl object-contain shadow-sm"
               />
             </picture>
             <p className="mb-2 text-[11px] font-bold uppercase tracking-[0.24em] text-orange-600">
-              Dream Telco
+              FM Legends Empire
             </p>
             <h1 className="font-display text-3xl font-semibold tracking-tight text-slate-950">
               Reporting assistant
@@ -334,14 +334,14 @@ function DashboardLayoutContent({
                     event.currentTarget.src =
                       DREAM_TELCO_LOGO;
                   }}
-                  alt="Dream Telco logo"
+                  alt="FM Legends Empire logo"
                   className="h-full w-full object-contain"
                 />
               </button>
               {!isCollapsed && (
                 <div className="min-w-0">
                   <p className="truncate font-display text-sm font-semibold text-slate-950 dark:text-slate-100">
-                    Dream Telco
+                    FM Legends Empire
                   </p>
                   <p className="truncate text-[10px] font-medium uppercase tracking-[0.16em] text-orange-600">
                     Reporting OS
@@ -434,7 +434,7 @@ function DashboardLayoutContent({
                     event.currentTarget.src =
                       DREAM_TELCO_LOGO;
                   }}
-                  alt="Dream Telco logo"
+                  alt="FM Legends Empire logo"
                   className="h-full w-full object-contain"
                 />
               </div>

@@ -100,7 +100,7 @@ function MetricCard({ label, value, detail, icon: Icon, tone = "default", trend 
 }
 
 function AuthFrame({ eyebrow, title, description, children }: { eyebrow: string; title: string; description: string; children: React.ReactNode }) {
-  return <div className="flex min-h-[calc(100vh-130px)] items-center justify-center"><Card className="w-full max-w-xl overflow-hidden border-slate-200 bg-white shadow-xl"><div className="bg-slate-950 px-8 py-8 text-white"><img src="/dream-telco-logo.png" alt="Dream Telco" className="mb-5 h-16 w-16 rounded-2xl bg-black object-contain" /><p className="text-[10px] font-bold uppercase tracking-[0.24em] text-orange-300">{eyebrow}</p><h1 className="mt-3 font-display text-3xl font-semibold tracking-tight">{title}</h1><p className="mt-3 max-w-md text-sm leading-6 text-slate-300">{description}</p></div><CardContent className="p-8">{children}</CardContent></Card></div>;
+  return <div className="flex min-h-[calc(100vh-130px)] items-center justify-center"><Card className="w-full max-w-xl overflow-hidden border-slate-200 bg-white shadow-xl"><div className="bg-slate-950 px-8 py-8 text-white"><img src="/dream-telco-logo.png" alt="FM Legends Empire" className="mb-5 h-16 w-16 rounded-2xl bg-black object-contain" /><p className="text-[10px] font-bold uppercase tracking-[0.24em] text-orange-300">{eyebrow}</p><h1 className="mt-3 font-display text-3xl font-semibold tracking-tight">{title}</h1><p className="mt-3 max-w-md text-sm leading-6 text-slate-300">{description}</p></div><CardContent className="p-8">{children}</CardContent></Card></div>;
 }
 
 function LoginPage() {
@@ -137,7 +137,7 @@ function RegisterPage() {
   const update = (key: keyof typeof form, value: string) => setForm(current => ({ ...current, [key]: value }));
   const requestOtp = trpc.auth.requestRegistrationOtp.useMutation({ onSuccess: result => { setResendAt(Date.now() + (result.resendAfterSeconds ?? 900) * 1000); setStep("verification"); toast.success(result.alreadySent ? (result.message ?? "A code was already sent — check your Gmail.") : "Verification code sent to your Gmail."); }, onError: error => toast.error(error.message) });
   const register = trpc.auth.register.useMutation({ onSuccess: result => { if (result.verificationSkipped) { toast.success("Account created — you can sign in now."); setLocation("/login"); return; } setRegistration({ userId: result.userId }); requestOtp.mutate({ userId: result.userId }); }, onError: error => toast.error(error.message) });
-  const verify = trpc.auth.verifyRegistrationOtp.useMutation({ onSuccess: result => { toast.success("Registration complete — welcome to Dream Telco"); window.location.href = result.redirect; }, onError: error => toast.error(error.message) });
+  const verify = trpc.auth.verifyRegistrationOtp.useMutation({ onSuccess: result => { toast.success("Registration complete — welcome to FM Legends Empire"); window.location.href = result.redirect; }, onError: error => toast.error(error.message) });
   const submitDetails = (event: React.FormEvent) => {
     event.preventDefault();
     if (form.password !== form.confirmPassword) { toast.error("Passwords do not match"); return; }
