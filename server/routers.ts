@@ -97,7 +97,7 @@ import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { compileDailyReport } from "./scheduledReports";
 import { deliverDailyReport, deliverReportTo, reportAutomationStatus, reportDeliveryConfig, sendRegistrationOtpEmail } from "./reportDelivery";
 import { analyzeOtp, fetchWhitenoiseSms, getWhitenoiseConfig, getWhitenoiseRoster, parseManualSmsLog, reserveWhitenoiseNumber, saveWhitenoiseCredentials, saveWhitenoiseRoster, wnRangeEnd, wnRangeStart, type WnSmsRecord } from "./whitenoise";
-import { fetchBitswaresolSms, getBitswaresolConfig, getBitswaresolPassword } from "./bitswaresol";
+import { fetchBitswaresolSms, fetchBsRecords, getBitswaresolConfig, getBitswaresolPassword } from "./bitswaresol";
 import { buildPortalReport, deletePortalReport, get3hStatus, getPortalActiveSheet, getPortalReport, getPortalReportsConfig, listPortalReports, pktToday, runPortalCheck, savePortalActiveSheet, savePortalReport, tick3h } from "./portalReports";
 import { answerWorkspaceQuestion, parseAssistantCommand, parseQuestionDateRange, type AssistantCommand, type WorkspaceSnapshot } from "./aiAssistant";
 import { answerDatasetQuestion, parseWorkbook, summarizeDataset } from "./aiDataset";
@@ -921,6 +921,20 @@ export const appRouter = router({
         splitHourPkt: input.splitHourPkt,
       }, config.baseUrl);
       return { ...result, dateFrom: input.dateFrom, dateTo: input.dateTo };
+    }),
+    /** Full records export (super-admin only), for company reconciliation. */
+    records: superAdminProcedure.input(z.object({
+      dateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      dateTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      numbers: z.array(z.string().max(32)).min(1).max(2000),
+    })).mutation(async ({ input }) => {
+      const config = getBitswaresolConfig();
+      const password = getBitswaresolPassword();
+      if (!password) throw new Error("Bitswaresol password is not configured.");
+      const { records, checkedNumbers } = await fetchBsRecords(config.username, password, {
+        dateFrom: input.dateFrom, dateTo: input.dateTo, numbers: input.numbers,
+      }, config.baseUrl);
+      return { records, checkedNumbers };
     }),
     /**
      * Separated-sheet history. Rows are stored compactly as

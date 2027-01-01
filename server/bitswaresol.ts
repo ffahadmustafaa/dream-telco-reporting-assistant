@@ -47,6 +47,8 @@ export interface BsSmsRecord {
   smsTime: string;
   smsOutTime: string;
   mno: string;
+  status: string;
+  text: string;
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -185,7 +187,7 @@ function cleanCell(raw: string): string {
 export function parseMtSmsTable(html: string): BsSmsRecord[] {
   const records: BsSmsRecord[] = [];
   // Column indexes from the header row when we can find one.
-  let col: { source: number; destination: number; smsTime: number; smsOutTime: number; mno: number } | null = null;
+  let col: { source: number; destination: number; smsTime: number; smsOutTime: number; mno: number; status: number; text: number } | null = null;
 
   const rowMatches = html.match(/<tr[^>]*>([\s\S]*?)<\/tr>/gi) ?? [];
   for (const rowHtml of rowMatches) {
@@ -205,6 +207,8 @@ export function parseMtSmsTable(html: string): BsSmsRecord[] {
         smsTime: find("sms time", "time sent", "sent"),
         smsOutTime: find("sms out time", "out time", "time received", "received"),
         mno: find("mno", "operator", "network"),
+        status: find("sms status", "status", "delivery status"),
+        text: find("text", "message", "sms text"),
       };
       if (col.smsTime < 0) col.smsTime = 2;
       if (col.smsOutTime < 0) col.smsOutTime = 3;
@@ -212,7 +216,7 @@ export function parseMtSmsTable(html: string): BsSmsRecord[] {
       continue;
     }
 
-    const c = col ?? { source: 0, destination: 1, smsTime: 2, smsOutTime: 3, mno: 4 };
+    const c = col ?? { source: 0, destination: 1, smsTime: 2, smsOutTime: 3, mno: 4, status: -1, text: 5 };
     const maxIdx = Math.max(c.source, c.destination, c.smsTime, c.smsOutTime, c.mno);
     if (cells.length <= maxIdx) continue;
     const destination = cells[c.destination] ?? "";
@@ -225,6 +229,8 @@ export function parseMtSmsTable(html: string): BsSmsRecord[] {
       smsTime: cells[c.smsTime] ?? "",
       smsOutTime: cells[c.smsOutTime] ?? "",
       mno: cells[c.mno] ?? "",
+      status: c.status >= 0 ? (cells[c.status] ?? "") : "",
+      text: c.text >= 0 ? (cells[c.text] ?? "") : "",
     });
   }
   return records;
